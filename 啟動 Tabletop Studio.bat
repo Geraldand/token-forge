@@ -1,0 +1,8 @@
+@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+title Tabletop Studio
+echo Starting Tabletop Studio...
+start "" "http://127.0.0.1:4173/"
+npx vite preview --host 127.0.0.1 --port 4173
+pause
