@@ -8,7 +8,7 @@ import {
   FrameGrade,
   FrameMaterialId,
 } from '../types';
-import { clamp, fbm2D, hexToRgb, mixRgb, pvoronoi, ridgedFbm2D, smooth, valueNoise2D } from './noise';
+import { clamp, fbm2D, hexToRgb, mixRgb, pvoronoi, valueNoise2D } from './noise';
 
 export interface BorderPresetMeta {
   id: BorderPresetId;
@@ -77,13 +77,13 @@ export const FRAME_MATERIALS: MaterialPalette[] = [
     deep: [44, 28, 7],
   },
   {
-    id: 'carved-stone',
-    swatch: 'radial-gradient(circle at 35% 35%, #b5b8bd, #767a82 58%, #3c3e44)',
-    spec: [214, 216, 220],
-    bright: [164, 166, 170],
-    mid: [116, 118, 124],
-    dark: [68, 70, 76],
-    deep: [32, 34, 38],
+    id: 'patina-copper',
+    swatch: 'linear-gradient(135deg, #ecc278, #8e6132 45%, #377064 82%, #1a3832)',
+    spec: [255, 240, 198],
+    bright: [222, 168, 92],
+    mid: [148, 98, 52],
+    dark: [74, 56, 42],
+    deep: [28, 34, 32],
   },
   {
     id: 'walnut-wood',
@@ -95,13 +95,13 @@ export const FRAME_MATERIALS: MaterialPalette[] = [
     deep: [30, 17, 8],
   },
   {
-    id: 'obsidian',
-    swatch: 'linear-gradient(135deg, #8f98b0, #232630 45%, #07080c)',
-    spec: [228, 236, 252],
-    bright: [86, 94, 114],
-    mid: [36, 39, 48],
-    dark: [18, 20, 26],
-    deep: [6, 7, 10],
+    id: 'smoked-titanium',
+    swatch: 'linear-gradient(135deg, #b8cce8, #444d5e 42%, #181c24 85%)',
+    spec: [232, 242, 255],
+    bright: [132, 146, 168],
+    mid: [62, 70, 84],
+    dark: [28, 32, 40],
+    deep: [11, 13, 18],
   },
   {
     id: 'ivory-bone',
@@ -113,13 +113,13 @@ export const FRAME_MATERIALS: MaterialPalette[] = [
     deep: [64, 56, 44],
   },
   {
-    id: 'leather-wrap',
-    swatch: 'radial-gradient(circle at 35% 35%, #8a563b, #522e1d 60%, #26130b)',
-    spec: [176, 128, 98],
-    bright: [134, 84, 56],
-    mid: [94, 54, 34],
-    dark: [56, 30, 18],
-    deep: [26, 13, 8],
+    id: 'gloss-lacquer',
+    swatch: 'linear-gradient(135deg, #d8ecff, #2c68b0 38%, #102a52 78%, #071326)',
+    spec: [248, 252, 255],
+    bright: [92, 158, 230],
+    mid: [36, 88, 156],
+    dark: [16, 42, 84],
+    deep: [7, 18, 38],
   },
   {
     id: 'enamel-jade',
@@ -144,8 +144,15 @@ export const BORDER_QUICK_SWATCHES = [
   '#26262c',
 ];
 
-export function getMaterial(id: FrameMaterialId): MaterialPalette {
-  return FRAME_MATERIALS.find((m) => m.id === id) ?? FRAME_MATERIALS[0];
+const LEGACY_MATERIAL_MAP: Record<string, FrameMaterialId> = {
+  'carved-stone': 'patina-copper',
+  obsidian: 'smoked-titanium',
+  'leather-wrap': 'gloss-lacquer',
+};
+
+export function getMaterial(id: FrameMaterialId | string): MaterialPalette {
+  const mapped = LEGACY_MATERIAL_MAP[id] ?? id;
+  return FRAME_MATERIALS.find((m) => m.id === mapped) ?? FRAME_MATERIALS[0];
 }
 
 export function getBorderShape(preset: BorderPresetId): BorderShape {
@@ -179,7 +186,12 @@ const officialFrames: { 'official-2014': HTMLImageElement | null; 'official-2024
   'official-2014': null,
   'official-2024': null,
 };
+let officialFramesReadyVer = 0;
 const frameLoadListeners = new Set<() => void>();
+
+export function getOfficialFramesReadyVersion(): number {
+  return officialFramesReadyVer;
+}
 
 export function onOfficialFramesLoaded(cb: () => void): () => void {
   frameLoadListeners.add(cb);
@@ -190,6 +202,7 @@ function preloadOfficial(key: 'official-2014' | 'official-2024', url: string) {
   const img = new Image();
   img.onload = () => {
     officialFrames[key] = img;
+    officialFramesReadyVer++;
     frameLoadListeners.forEach((cb) => cb());
   };
   img.src = url;
@@ -448,16 +461,29 @@ function shapeRadialMetric(
   shape: BorderShape,
   radius: number,
   rotRad: number
-): { normR: number; normalAngle: number; along: number } {
+): {
+  normR: number;
+  normalAngle: number;
+  along: number;
+  railAxis: number;
+  railId: number;
+  miterGroove: number;
+} {
   const angle = Math.atan2(dy, dx);
   const dist = Math.hypot(dx, dy);
 
   if (shape === 'circle') {
-    return { normR: dist / radius, normalAngle: angle, along: (angle + Math.PI) / (Math.PI * 2) };
+    return {
+      normR: dist / radius,
+      normalAngle: angle,
+      along: (angle + Math.PI) / (Math.PI * 2),
+      railAxis: 0,
+      railId: 0,
+      miterGroove: 1,
+    };
   }
 
   if (shape === 'square') {
-    // Rotate into square local coordinates so apothem matches traceShapePath 100%!
     const cos = Math.cos(-rotRad);
     const sin = Math.sin(-rotRad);
     const lx = dx * cos - dy * sin;
@@ -466,17 +492,27 @@ function shapeRadialMetric(
     const ax = Math.abs(lx);
     const ay = Math.abs(ly);
     const normR = Math.max(ax, ay) / halfW;
-    // Exact mitered normal angle per side (top/bottom/left/right)
     let localNormal = 0;
+    let railAxis = lx / halfW;
+    let railId = 0;
     if (ax > ay) {
       localNormal = lx >= 0 ? 0 : Math.PI;
+      railAxis = ly / halfW;
+      railId = lx >= 0 ? 2 : 1;
     } else {
       localNormal = ly >= 0 ? Math.PI / 2 : -Math.PI / 2;
+      railAxis = lx / halfW;
+      railId = ly >= 0 ? 3 : 0;
     }
+    const miterPx = Math.abs(ax - ay);
+    const miterGroove = miterPx < 1.8 ? 0.74 + (miterPx / 1.8) * 0.26 : 1.0;
     return {
       normR,
       normalAngle: localNormal + rotRad,
       along: (angle + Math.PI) / (Math.PI * 2),
+      railAxis,
+      railId,
+      miterGroove,
     };
   }
 
@@ -485,14 +521,23 @@ function shapeRadialMetric(
   const sector = (Math.PI * 2) / sides;
   let rel = angle - (startOffset + rotRad);
   rel = ((rel % sector) + sector) % sector;
+  const sectorIdx =
+    Math.floor((((angle - (startOffset + rotRad)) % (Math.PI * 2)) + Math.PI * 2) / sector) %
+    sides;
   const halfSector = sector * 0.5;
   const sectorCenter = angle - (rel - halfSector);
   const apothem = radius * Math.cos(halfSector);
   const projDist = dist * Math.cos(rel - halfSector);
+  const tangentDist = dist * Math.sin(rel - halfSector);
+  const miterPx = Math.abs(Math.abs(rel - halfSector) - halfSector) * dist;
+  const miterGroove = miterPx < 1.6 ? 0.78 + (miterPx / 1.6) * 0.22 : 1.0;
   return {
     normR: projDist / apothem,
     normalAngle: sectorCenter,
     along: (angle + Math.PI) / (Math.PI * 2),
+    railAxis: tangentDist / apothem,
+    railId: sectorIdx,
+    miterGroove,
   };
 }
 
@@ -501,22 +546,35 @@ function shapeRadialMetric(
  * Returns { litDelta, darkMul, specBoost } so wood has wood grain, stone has cracks, steel has brushed grooves,
  * leather has pebbled Voronoi + stitch line, obsidian has sharp crystalline facets, etc.
  */
+interface SurfaceResult {
+  litDelta: number;
+  darkMul: number;
+  specBoost: number;
+  accentMix?: number;
+  accentRgb?: [number, number, number];
+}
+
 function evalMaterialSurface(
   matId: FrameMaterialId,
+  shape: BorderShape,
   nx: number,
   ny: number,
   u: number,
   along: number,
+  railAxis: number,
+  railId: number,
   dot: number
-): { litDelta: number; darkMul: number; specBoost: number } {
-  switch (matId) {
+): SurfaceResult {
+  const mappedId = (LEGACY_MATERIAL_MAP[matId] ?? matId) as FrameMaterialId;
+  const ang = along * Math.PI * 2;
+  const seamCos = Math.cos(ang);
+  const seamSin = Math.sin(ang);
+  switch (mappedId) {
     case 'matte': {
-      // Sleek 2024 satin-matte painted metal: smooth clean surface with ultra-fine micro sheen
       const satin = (valueNoise2D(nx * 140, ny * 140, 2024) - 0.5) * 0.03;
       return { litDelta: satin, darkMul: 1.0, specBoost: 0 };
     }
     case 'bronze': {
-      // Forged hammered bronze with dark patina veins & warm specular dimples
       const warp = fbm2D(nx * 8, ny * 8, 3, 2014);
       const marble = fbm2D(nx * 11 + warp * 1.4, ny * 11 - warp * 1.1, 4, 2019);
       const [f1] = pvoronoi(nx, ny, 28, 73);
@@ -525,18 +583,16 @@ function evalMaterialSurface(
       return { litDelta: (marble - 0.5) * 0.28 + hammer, darkMul: vein, specBoost: Math.max(0, dot) * 0.12 };
     }
     case 'brushed-steel': {
-      // Razor-sharp concentric radial brushed metal grooves with anisotropic glint
-      const groove = valueNoise2D(along * 12, u * 46, 311);
-      const micro = valueNoise2D(along * 40, u * 90, 419);
-      const aniso = Math.pow(Math.abs(Math.cos((along * Math.PI * 2) * 2 - 0.8)), 4) * 0.22;
+      const groove = valueNoise2D(seamCos * 2.5 + 10, u * 44 + seamSin * 1.8, 311);
+      const micro = valueNoise2D(seamCos * 6 + 20, u * 88 + seamSin * 4, 419);
+      const aniso = Math.pow(Math.abs(Math.cos(ang * 2 - 0.8)), 4) * 0.22;
       return {
-        litDelta: (groove - 0.5) * 0.24 + (micro - 0.5) * 0.08 + aniso,
+        litDelta: (groove - 0.5) * 0.22 + (micro - 0.5) * 0.08 + aniso,
         darkMul: 0.92 + groove * 0.14,
         specBoost: aniso * 0.8,
       };
     }
     case 'aged-gold': {
-      // Fine sandblasted satin gold with antique darkened inner/outer crevices
       const sand = (valueNoise2D(nx * 180, ny * 180, 503) - 0.5) * 0.1;
       const tarnish = fbm2D(nx * 10, ny * 10, 3, 601);
       const edgeTarnish = (u < 0.22 || u > 0.78) ? 0.84 : 1.0;
@@ -546,62 +602,88 @@ function evalMaterialSurface(
         specBoost: Math.max(0, dot) * 0.14,
       };
     }
-    case 'carved-stone': {
-      // Chiseled matte rock with Voronoi mineral cracks, grit & broad non-glossy shading
-      const [f1, f2] = pvoronoi(nx, ny, 14, 88);
-      const crack = 1 - smooth(0.0, 0.055, f2 - f1);
-      const grit = (valueNoise2D(nx * 130, ny * 130, 197) - 0.5) * 0.22;
-      const rough = fbm2D(nx * 14, ny * 14, 4, 307);
+    case 'patina-copper': {
+      const patinaCloud = fbm2D(nx * 9, ny * 9, 4, 407);
+      const fineCast = (valueNoise2D(nx * 150, ny * 150, 229) - 0.5) * 0.09;
+      const edgeRecess = clamp(Math.max(1 - u / 0.26, (u - 0.74) / 0.26), 0, 1);
+      const centerRidge = Math.sin(u * Math.PI);
+      const patinaMask = clamp(edgeRecess * 0.72 + clamp((0.56 - patinaCloud) * 1.4, 0, 1) * 0.45 - centerRidge * 0.28, 0, 0.82);
+      const burnish = centerRidge * Math.pow(Math.max(0, dot), 2) * 0.26;
       return {
-        litDelta: (rough - 0.5) * 0.26 + grit - crack * 0.35,
-        darkMul: 1 - crack * 0.48,
-        specBoost: -0.08,
+        litDelta: fineCast + burnish + (patinaCloud - 0.5) * 0.14,
+        darkMul: 0.9 + centerRidge * 0.12,
+        specBoost: burnish * 0.7,
+        accentMix: patinaMask,
+        accentRgb: [64, 134, 118],
       };
     }
     case 'walnut-wood': {
-      // Fibrous wood grain rings flowing along the frame + subtle dark wood pores
-      const warp = fbm2D(along * 8, u * 3, 3, 41) * 0.22;
-      const rings = Math.sin((u * 9.5 + warp * 12) * Math.PI * 2) * 0.5 + 0.5;
-      const pore = valueNoise2D(along * 95, u * 18, 127) < 0.12 ? -0.18 : 0;
+      // Seamless natural hardwood: continuous carved slab on circles, authentic 45°-mitered parallel grain on square/polygons!
+      if (shape === 'circle') {
+        const gx = nx * 0.951 - ny * 0.309;
+        const gy = nx * 0.309 + ny * 0.951;
+        const warp = fbm2D(gx * 2.6, gy * 8.5, 3, 41) * 0.28;
+        const rings = Math.sin((gy * 14 + warp * 8.5) * Math.PI * 2) * 0.5 + 0.5;
+        const fineGrain = valueNoise2D(gx * 16, gy * 92, 79);
+        const pore = valueNoise2D(gx * 48, gy * 150, 197) < 0.08 ? -0.14 : 0;
+        return {
+          litDelta: (rings - 0.5) * 0.28 + (fineGrain - 0.5) * 0.1 + pore,
+          darkMul: 0.8 + rings * 0.24,
+          specBoost: 0.05,
+        };
+      }
+      const warp = fbm2D(railAxis * 1.4 + railId * 4.3, u * 2.4, 3, 41) * 0.32;
+      const rings = Math.sin((u * 5.2 + warp * 7.5 + railId * 0.65) * Math.PI * 2) * 0.5 + 0.5;
+      const fineGrain = valueNoise2D(railAxis * 14 + railId * 17, u * 36, 79 + railId * 11);
+      const pore = valueNoise2D(railAxis * 42 + railId * 9, u * 64, 197) < 0.08 ? -0.15 : 0;
       return {
-        litDelta: (rings - 0.5) * 0.34 + pore,
-        darkMul: 0.78 + rings * 0.28,
+        litDelta: (rings - 0.5) * 0.3 + (fineGrain - 0.5) * 0.12 + pore,
+        darkMul: 0.78 + rings * 0.26,
         specBoost: 0.04,
       };
     }
-    case 'obsidian': {
-      // Sharp ridged volcanic glass facets with razor-narrow glassy specular streaks
-      const facet = ridgedFbm2D(nx * 10, ny * 10, 3, 719);
-      const glint = Math.pow(clamp(facet * (0.45 + Math.max(0, dot) * 0.75), 0, 1), 3.2) * 0.55;
+    case 'smoked-titanium': {
+      const lathe = valueNoise2D(seamCos * 3 + 15, u * 64 + seamSin * 2, 733);
+      const aniso1 = Math.pow(Math.abs(Math.cos(ang * 2 - 0.55)), 7) * 0.36;
+      const aniso2 = Math.pow(Math.abs(Math.sin(ang * 2 - 0.2)), 12) * 0.18;
+      const rimGlint = (u < 0.12 || u > 0.88) && dot > 0.15 ? 0.22 : 0;
       return {
-        litDelta: (facet - 0.5) * 0.22 + glint,
-        darkMul: 0.84 + facet * 0.22,
-        specBoost: glint,
+        litDelta: (lathe - 0.5) * 0.11 + aniso1 + aniso2 + rimGlint,
+        darkMul: 0.9 + lathe * 0.12,
+        specBoost: aniso1 * 1.1 + rimGlint,
       };
     }
     case 'ivory-bone': {
-      // Creamy organic bone with fine longitudinal striations & weathered dark hairline fissures
-      const stria = valueNoise2D(along * 18, u * 32, 223);
-      const [f1, f2] = pvoronoi(nx, ny, 9, 443);
-      const fissure = (1 - smooth(0.0, 0.022, f2 - f1)) * 0.45;
-      const tone = fbm2D(nx * 7, ny * 7, 3, 61);
+      const stria = valueNoise2D(seamCos * 4 + 12, u * 24 + seamSin * 3, 223);
+      const tone = fbm2D(nx * 6, ny * 6, 3, 61);
+      const glaze = Math.pow(Math.max(0, dot), 4) * 0.22 * Math.sin(u * Math.PI);
       return {
-        litDelta: (stria - 0.5) * 0.14 + (tone - 0.5) * 0.14 - fissure * 0.4,
-        darkMul: 1 - fissure * 0.52,
-        specBoost: 0.04,
+        litDelta: (stria - 0.5) * 0.07 + (tone - 0.5) * 0.08 + glaze,
+        darkMul: 0.96 + tone * 0.06,
+        specBoost: glaze,
       };
     }
-    case 'leather-wrap': {
-      // Pebbled Voronoi leather grain + recessed saddle-stitch dashed line along ring center
-      const [f1, f2, cid] = pvoronoi(nx, ny, 38, 71);
-      const pebble = smooth(0.02, 0.13, f2 - f1);
-      const stitchBand = Math.abs(u - 0.5) < 0.055;
-      const stitchDash = Math.sin(along * Math.PI * 2 * 44) > 0.15;
-      const isStitch = stitchBand && stitchDash;
+    case 'gloss-lacquer': {
+      // Luxury cloisonné piano-lacquer enamel with crisp curved studio reflection ribbon & gilded trim edges
+      const isTrim = u < 0.095 || u > 0.905;
+      if (isTrim) {
+        const trimLit = 0.72 + Math.max(0, dot) * 0.48;
+        return {
+          litDelta: 0.28 * trimLit,
+          darkMul: 1.0,
+          specBoost: 0.28,
+          accentMix: 0.88,
+          accentRgb: [228, 192, 114],
+        };
+      }
+      // Smooth curved specular reflection ribbon sweeping along the domed enamel surface
+      const arcPos = Math.abs(u - 0.36);
+      const ribbon = Math.exp(-arcPos * arcPos * 62) * Math.pow(clamp((dot + 0.45) / 1.45, 0, 1), 2.2) * 0.58;
+      const subBounce = Math.exp(-Math.pow(u - 0.74, 2) * 40) * Math.max(0, -dot) * 0.18;
       return {
-        litDelta: isStitch ? 0.34 : (pebble - 0.5) * 0.24 + (cid - 0.5) * 0.08,
-        darkMul: isStitch ? 1.15 : 0.72 + pebble * 0.32,
-        specBoost: isStitch ? 0.1 : -0.04,
+        litDelta: ribbon + subBounce - 0.06,
+        darkMul: 0.92 + Math.sin(u * Math.PI) * 0.14,
+        specBoost: ribbon * 1.25,
       };
     }
     case 'enamel-jade': {
@@ -627,7 +709,7 @@ function getUnifiedLayeredFrame(size: number, config: BorderConfig): HTMLCanvasE
     ? clamp(0.088 * config.thickness, 0.035, 0.24)
     : clamp(0.132 * config.thickness, 0.045, 0.28);
 
-  const key = `uni2_${size}_${shape}_${effectiveMaterial}_${effectiveStyle}_${widthFrac.toFixed(3)}_${config.colorMode}_${config.color}_${config.color2}_${config.tintStrength.toFixed(2)}_${config.hueShift}_${config.saturationBoost}_${Math.round(config.rotation)}_${Math.round(config.lightAngle)}`;
+  const key = `uni3_${size}_${shape}_${effectiveMaterial}_${effectiveStyle}_${widthFrac.toFixed(3)}_${config.colorMode}_${config.color}_${config.color2}_${config.tintStrength.toFixed(2)}_${config.hueShift}_${config.saturationBoost}_${Math.round(config.rotation)}_${Math.round(config.lightAngle)}`;
   const cached = unifiedFrameCache.get(key);
   if (cached) return cached;
 
@@ -654,7 +736,13 @@ function getUnifiedLayeredFrame(size: number, config: BorderConfig): HTMLCanvasE
     for (let x = 0; x < size; x++) {
       const dx = x + 0.5 - half;
       const nx = x / size;
-      const { normR, normalAngle, along } = shapeRadialMetric(dx, dy, shape, outerR, rotRad);
+      const { normR, normalAngle, along, railAxis, railId, miterGroove } = shapeRadialMetric(
+        dx,
+        dy,
+        shape,
+        outerR,
+        rotRad
+      );
       if (normR < innerFrac - 0.012 || normR > 1.012) continue;
 
       const pxScale = shape === 'square' ? outerR * SQUARE_APOTHEM_FACTOR : outerR;
@@ -667,14 +755,26 @@ function getUnifiedLayeredFrame(size: number, config: BorderConfig): HTMLCanvasE
       const dot = Math.cos(normalAngle - lightRad);
       const lit = (dot + 1) * 0.5;
 
-      const surf = evalMaterialSurface(effectiveMaterial, nx, ny, u, along, dot);
+      const surf = evalMaterialSurface(
+        effectiveMaterial,
+        shape,
+        nx,
+        ny,
+        u,
+        along,
+        railAxis,
+        railId,
+        dot
+      );
 
       // 5 Distinct Architectural Cross-Section Profiles!
-      let bevelBoost = 0;
-      let darkMul = surf.darkMul;
+      // 'clean' stays 100% original; 'bevel', 'groove', 'stepped', 'studded' use true 3D normal-slope lighting!
+      let darkMul = surf.darkMul * (effectiveMaterial === 'walnut-wood' ? miterGroove : 1);
+      let t: number;
 
       if (effectiveStyle === 'clean') {
-        // 1. Clean 2024-style sleek chamfered ring
+        // 1. Clean 2024-style sleek chamfered ring (preserved untouched)
+        let bevelBoost = 0;
         if (u < 0.2) {
           bevelBoost = -dot * 0.36;
           darkMul *= 0.6 + (u / 0.2) * 0.4;
@@ -684,61 +784,197 @@ function getUnifiedLayeredFrame(size: number, config: BorderConfig): HTMLCanvasE
         } else {
           bevelBoost = Math.sin(((u - 0.2) / 0.62) * Math.PI) * 0.05;
         }
-      } else if (effectiveStyle === 'bevel') {
-        // 2. Classic heavy domed bevel medallion
-        if (u < 0.16) {
-          bevelBoost = -dot * 0.45;
-          darkMul *= 0.32 + (u / 0.16) * 0.68;
-        } else if (u > 0.84) {
-          bevelBoost = dot * 0.48;
-          if (dot < 0) darkMul *= 0.58;
+        t = clamp(lit + surf.litDelta + bevelBoost + surf.specBoost * 0.45, 0, 1);
+      } else {
+        let slope = 0;
+        let elevBias = 0;
+        let ridgeGleam = 0;
+
+        if (effectiveStyle === 'bevel') {
+          // 2. Sculpted Faceted Crown Prism (4-plane architectural chamfer + razor central crest!)
+          if (u < 0.11) {
+            // Deep recessed inner rabbet wall
+            slope = 2.9;
+            darkMul *= 0.38 + (u / 0.11) * 0.56;
+            elevBias = -0.08;
+          } else if (u < 0.48) {
+            // Broad rising inner faceted chamfer plane
+            const p = (u - 0.11) / 0.37;
+            slope = 1.45 - p * 0.45;
+            elevBias = -0.02 + p * 0.12;
+            // Crisp lip catchlight at u ≈ 0.11
+            if (u < 0.15) ridgeGleam = (1 - (u - 0.11) / 0.04) * 0.16 * (0.35 + (1 - lit) * 0.65);
+          } else if (u <= 0.52) {
+            // Sharp sculpted central crown apex ridge
+            slope = ((0.5 - u) / 0.02) * 0.95;
+            elevBias = 0.16;
+            ridgeGleam = (1 - Math.abs(u - 0.5) / 0.02) * 0.26 * (0.45 + lit * 0.55);
+          } else if (u < 0.89) {
+            // Broad descending outer faceted chamfer plane
+            const p = (u - 0.52) / 0.37;
+            slope = -(1.0 + p * 0.45);
+            elevBias = 0.1 - p * 0.12;
+            if (u > 0.85) ridgeGleam = ((u - 0.85) / 0.04) * 0.14 * (0.35 + lit * 0.65);
+          } else {
+            // Steep grounded outer rim bevel
+            slope = -2.9;
+            darkMul *= 0.94 - ((u - 0.89) / 0.11) * 0.5;
+            elevBias = -0.08;
+          }
+        } else if (effectiveStyle === 'groove') {
+          // 3. Twin-Rail Fluted Inlay Channel (two sculpted rounded rails + deep dark channel + center filigree bead)
+          if (u < 0.28) {
+            // Inner sculpted convex rail
+            const ru = u / 0.28;
+            slope = (0.5 - ru) * 4.6;
+            elevBias = 0.08 + Math.sin(ru * Math.PI) * 0.08;
+            if (ru < 0.16) darkMul *= 0.52 + (ru / 0.16) * 0.48;
+            if (ru > 0.84) darkMul *= 1 - ((ru - 0.84) / 0.16) * 0.32;
+            ridgeGleam = Math.pow(Math.max(0, Math.sin(ru * Math.PI)), 6) * 0.16;
+          } else if (u < 0.36) {
+            // Steep inner groove wall plunging into recessed channel
+            const wu = (u - 0.28) / 0.08;
+            slope = -3.2;
+            darkMul *= 0.72 - wu * 0.46;
+            elevBias = -0.14;
+          } else if (u < 0.64) {
+            // Deeply milled dark satin inlay channel with delicate raised central pinstripe bead
+            const distMid = Math.abs(u - 0.5);
+            if (distMid < 0.055) {
+              const bu = distMid / 0.055;
+              slope = (0.5 - u) * 44;
+              darkMul *= 0.92 - bu * 0.42;
+              elevBias = 0.08 * (1 - bu);
+              ridgeGleam = (1 - bu) * 0.22 * (0.4 + lit * 0.6);
+            } else {
+              // Deep concave channel bed with subtle corner AO near walls
+              const wallProx = clamp((distMid - 0.08) / 0.06, 0, 1);
+              slope = (0.5 - u) * 0.6;
+              darkMul *= 0.46 - wallProx * 0.16;
+              elevBias = -0.16;
+            }
+          } else if (u < 0.72) {
+            // Steep outer groove wall catching directional light
+            const wu = (u - 0.64) / 0.08;
+            slope = 3.2;
+            darkMul *= 0.26 + wu * 0.52;
+            elevBias = -0.12 + wu * 0.14;
+          } else {
+            // Outer sculpted convex rail
+            const ru = (u - 0.72) / 0.28;
+            slope = (0.5 - ru) * 4.6;
+            elevBias = 0.08 + Math.sin(ru * Math.PI) * 0.08;
+            if (ru < 0.16) darkMul *= 0.68 + (ru / 0.16) * 0.32;
+            if (ru > 0.84) darkMul *= 1 - ((ru - 0.84) / 0.16) * 0.5;
+            ridgeGleam = Math.pow(Math.max(0, Math.sin(ru * Math.PI)), 6) * 0.16;
+          }
+        } else if (effectiveStyle === 'stepped') {
+          // 4. 3-Tier Precision Architectural Ziggurat / Art Deco Stepped Plinth
+          if (u < 0.06) {
+            // Inner vertical step lip
+            slope = 2.9;
+            darkMul *= 0.42 + (u / 0.06) * 0.44;
+            elevBias = -0.1;
+          } else if (u < 0.22) {
+            // Tier 1: Recessed low inner terrace
+            slope = 0.18;
+            darkMul *= 0.74;
+            elevBias = -0.09;
+          } else if (u < 0.27) {
+            // Recessed AO crevice at foot of central ziggurat riser
+            const cu = (u - 0.22) / 0.05;
+            slope = 0.6 + cu * 1.4;
+            darkMul *= 0.74 - cu * 0.44;
+            elevBias = -0.14;
+          } else if (u < 0.33) {
+            // Crisp vertical step-up riser onto central high terrace
+            const ru = (u - 0.27) / 0.06;
+            slope = 3.4;
+            darkMul *= 0.42 + ru * 0.58;
+            elevBias = -0.04 + ru * 0.18;
+            if (ru > 0.7) ridgeGleam = ((ru - 0.7) / 0.3) * 0.24;
+          } else if (u < 0.67) {
+            // Tier 2: Proudest elevated central plateau with razor-sharp beveled shoulders
+            slope = (0.5 - u) * 0.55;
+            elevBias = 0.17;
+            const shoulder = Math.min(u - 0.33, 0.67 - u);
+            if (shoulder < 0.035) {
+              ridgeGleam = (1 - shoulder / 0.035) * 0.22 * (0.45 + lit * 0.55);
+            }
+          } else if (u < 0.73) {
+            // Crisp vertical step-down riser from central plateau to outer ledge
+            const ru = (u - 0.67) / 0.06;
+            slope = -3.4;
+            darkMul *= 1.0 - ru * 0.6;
+            elevBias = 0.14 - ru * 0.22;
+          } else if (u < 0.78) {
+            // Deep drop-shadow crease at base of outer riser
+            const cu = (u - 0.73) / 0.05;
+            slope = -0.6;
+            darkMul *= 0.32 + cu * 0.52;
+            elevBias = -0.1;
+          } else if (u < 0.93) {
+            // Tier 3: Clean mid-elevation outer ledge
+            slope = -0.18;
+            darkMul *= 0.85;
+            elevBias = -0.01;
+          } else {
+            // Crisp outer chamfered rim edge
+            const ou = (u - 0.93) / 0.07;
+            slope = -2.9;
+            darkMul *= 0.85 - ou * 0.44;
+            elevBias = -0.08;
+          }
         } else {
-          bevelBoost = Math.sin(((u - 0.16) / 0.68) * Math.PI) * 0.22 * (0.35 + lit * 0.65);
-        }
-      } else if (effectiveStyle === 'groove') {
-        // 3. Double-tier recessed groove channel
-        if (u < 0.15) {
-          bevelBoost = -dot * 0.42;
-          darkMul *= 0.38 + (u / 0.15) * 0.62;
-        } else if (u > 0.85) {
-          bevelBoost = dot * 0.42;
-          if (dot < 0) darkMul *= 0.62;
-        } else {
-          const distC = Math.abs(u - 0.5);
-          if (distC < 0.11) {
-            darkMul *= 0.36 + (distC / 0.11) * 0.28;
-          } else if (distC < 0.19) {
-            bevelBoost = 0.24 * (0.4 + lit * 0.6);
+          // 5. Forged Armor Trim Band (raised retaining lips + crisp recessed seam lines + hammered rivet track)
+          if (u < 0.18) {
+            // Raised inner retaining collar rail
+            const ru = u / 0.18;
+            slope = (0.5 - ru) * 4.0;
+            elevBias = 0.07;
+            if (ru < 0.2) darkMul *= 0.48 + (ru / 0.2) * 0.52;
+            ridgeGleam = Math.pow(Math.max(0, Math.sin(ru * Math.PI)), 5) * 0.14;
+          } else if (u < 0.23) {
+            // Crisp dark forged seam line separating collar from rivet track
+            const su = Math.abs(u - 0.205) / 0.025;
+            slope = u < 0.205 ? -2.4 : 2.2;
+            darkMul *= 0.34 + su * 0.52;
+            elevBias = -0.1;
+          } else if (u < 0.77) {
+            // Slightly recessed broad forged plate track hosting sculpted 3D rivets
+            slope = (0.5 - u) * 0.65;
+            darkMul *= 0.86;
+            elevBias = -0.02;
+          } else if (u < 0.82) {
+            // Crisp dark outer forged seam line
+            const su = Math.abs(u - 0.795) / 0.025;
+            slope = u < 0.795 ? -2.2 : 2.4;
+            darkMul *= 0.34 + su * 0.52;
+            elevBias = -0.1;
+          } else {
+            // Raised outer retaining collar rail
+            const ru = (u - 0.82) / 0.18;
+            slope = (0.5 - ru) * 4.0;
+            elevBias = 0.07;
+            if (ru > 0.8) darkMul *= 1 - ((ru - 0.8) / 0.2) * 0.52;
+            ridgeGleam = Math.pow(Math.max(0, Math.sin(ru * Math.PI)), 5) * 0.14;
           }
         }
-      } else if (effectiveStyle === 'stepped') {
-        // 4. 3-Step Architectural Terrace / Coin-edge relief
-        const stepBand = u < 0.33 ? 0 : u < 0.67 ? 1 : 2;
-        const localU = (u - stepBand * 0.333) / 0.333;
-        if (localU < 0.18) {
-          // Sharp terrace riser shadow/catchlight
-          bevelBoost = -dot * 0.38;
-          darkMul *= 0.52 + (localU / 0.18) * 0.48;
-        } else if (localU > 0.84) {
-          bevelBoost = dot * 0.34;
-        } else {
-          // Subtle elevation difference across steps (middle terrace proudest)
-          bevelBoost = stepBand === 1 ? 0.14 : stepBand === 2 ? 0.04 : -0.06;
-        }
-      } else {
-        // 5. Studded forged rim (beveled band + metallic rivets stamped after pixel pass)
-        if (u < 0.16) {
-          bevelBoost = -dot * 0.42;
-          darkMul *= 0.38 + (u / 0.16) * 0.62;
-        } else if (u > 0.84) {
-          bevelBoost = dot * 0.42;
-          if (dot < 0) darkMul *= 0.62;
-        } else {
-          bevelBoost = Math.sin(((u - 0.16) / 0.68) * Math.PI) * 0.12;
-        }
+
+        // True 3D directional normal diffuse + Blinn-Phong specular catchlight
+        const invN = 1 / Math.hypot(slope, 1);
+        const ndotl = (-slope * dot * 0.78 + 0.625) * invN;
+        const ndoth = clamp((-slope * dot * 0.433 + 0.901) * invN, 0, 1);
+        const spec = Math.pow(ndoth, 18) * 0.42;
+        const localShade = clamp(ndotl * 0.66 + 0.24, 0, 1);
+
+        t = clamp(
+          lit * 0.38 + localShade * 0.64 + surf.litDelta + elevBias + spec + ridgeGleam + surf.specBoost * 0.42,
+          0,
+          1
+        );
       }
 
-      const t = clamp(lit + surf.litDelta + bevelBoost + surf.specBoost * 0.45, 0, 1);
       let rgb: [number, number, number];
       if (t > 0.82) {
         rgb = mixRgb(mat.bright, mat.spec, (t - 0.82) / 0.18);
@@ -751,6 +987,16 @@ function getUnifiedLayeredFrame(size: number, config: BorderConfig): HTMLCanvasE
       }
 
       rgb = [rgb[0] * darkMul, rgb[1] * darkMul, rgb[2] * darkMul];
+
+      if (surf.accentMix && surf.accentRgb) {
+        const accentLit = 0.52 + lit * 0.58;
+        const accented: [number, number, number] = [
+          surf.accentRgb[0] * accentLit,
+          surf.accentRgb[1] * accentLit,
+          surf.accentRgb[2] * accentLit,
+        ];
+        rgb = mixRgb(rgb, accented, surf.accentMix);
+      }
 
       if (config.colorMode !== 'original') {
         rgb = gradeRgb(rgb, config, pRgb, sRgb, lit);
@@ -769,56 +1015,121 @@ function getUnifiedLayeredFrame(size: number, config: BorderConfig): HTMLCanvasE
   if (effectiveStyle === 'studded') {
     const midFrac = (1 + innerFrac) * 0.5;
     const ringW = outerR * widthFrac;
-    const studR = Math.max(2, ringW * 0.25);
+    const baseStudR = Math.max(2.4, ringW * 0.23);
+    const lx = Math.cos(lightRad);
+    const ly = Math.sin(lightRad);
 
-    const drawStud = (sx: number, sy: number) => {
+    // Grade rivet palette to match frame colorMode (original / tint / duotone / hue) seamlessly!
+    const gradeStud = (base: [number, number, number], litVal: number): [number, number, number] =>
+      config.colorMode === 'original' ? base : gradeRgb(base, config, pRgb, sRgb, litVal);
+    const sSpec = gradeStud(mat.spec, 0.96);
+    const sBright = gradeStud(mat.bright, 0.78);
+    const sMid = gradeStud(mat.mid, 0.5);
+    const sDark = gradeStud(mat.dark, 0.24);
+    const sDeep = gradeStud(mat.deep, 0.08);
+    const toCss = (c: [number, number, number], a = 1) =>
+      `rgba(${Math.round(clamp(c[0], 0, 255))},${Math.round(clamp(c[1], 0, 255))},${Math.round(clamp(c[2], 0, 255))},${a})`;
+
+    const drawStud = (sx: number, sy: number, scaleMul = 1) => {
+      const sr = baseStudR * scaleMul;
+
+      // 1. Countersunk dark punched socket recess
       ctx.beginPath();
-      ctx.arc(sx + studR * 0.2, sy + studR * 0.25, studR * 1.05, 0, Math.PI * 2);
+      ctx.arc(sx, sy, sr * 1.22, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0,0,0,0.44)';
+      ctx.fill();
+
+      // Subtle caught-light lip on opposite side of recessed socket
+      ctx.beginPath();
+      ctx.arc(sx - lx * sr * 0.14, sy - ly * sr * 0.14, sr * 1.18, 0, Math.PI * 2);
+      ctx.strokeStyle = toCss(sBright, 0.28);
+      ctx.lineWidth = Math.max(0.7, sr * 0.14);
+      ctx.stroke();
+
+      // 2. Directional cast shadow opposite light vector
+      ctx.beginPath();
+      ctx.arc(sx - lx * sr * 0.28, sy - ly * sr * 0.28, sr * 1.04, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(0,0,0,0.58)';
       ctx.fill();
 
+      // 3. Sculpted 3D metallic dome aligned to lightAngle
       const g = ctx.createRadialGradient(
-        sx - studR * 0.35,
-        sy - studR * 0.35,
-        studR * 0.1,
+        sx + lx * sr * 0.36,
+        sy + ly * sr * 0.36,
+        sr * 0.06,
         sx,
         sy,
-        studR
+        sr
       );
-      g.addColorStop(0, `rgb(${mat.spec[0]},${mat.spec[1]},${mat.spec[2]})`);
-      g.addColorStop(0.55, `rgb(${mat.mid[0]},${mat.mid[1]},${mat.mid[2]})`);
-      g.addColorStop(1, `rgb(${mat.deep[0]},${mat.deep[1]},${mat.deep[2]})`);
+      g.addColorStop(0, toCss(sSpec));
+      g.addColorStop(0.28, toCss(sBright));
+      g.addColorStop(0.62, toCss(sMid));
+      g.addColorStop(0.88, toCss(sDark));
+      g.addColorStop(1, toCss(sDeep));
       ctx.beginPath();
-      ctx.arc(sx, sy, studR, 0, Math.PI * 2);
+      ctx.arc(sx, sy, sr, 0, Math.PI * 2);
       ctx.fillStyle = g;
+      ctx.fill();
+
+      // Subtle rim bounce light on shadow edge
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr * 0.92, 0, Math.PI * 2);
+      ctx.strokeStyle = toCss(sDeep, 0.62);
+      ctx.lineWidth = Math.max(0.6, sr * 0.12);
+      ctx.stroke();
+
+      // 4. Crisp pinpoint specular highlight on light shoulder
+      ctx.beginPath();
+      ctx.arc(sx + lx * sr * 0.36, sy + ly * sr * 0.36, Math.max(0.8, sr * 0.22), 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
       ctx.fill();
     };
 
     if (shape === 'square') {
       const m = outerR * SQUARE_APOTHEM_FACTOR * midFrac;
-      const pts: [number, number][] = [
-        [-m, -m],
-        [0, -m],
-        [m, -m],
-        [m, 0],
-        [m, m],
-        [0, m],
-        [-m, m],
-        [-m, 0],
-      ];
+      const sideStep = m * 0.36;
       const cos = Math.cos(rotRad);
       const sin = Math.sin(rotRad);
-      pts.forEach(([px, py]) => {
-        drawStud(half + px * cos - py * sin, half + px * sin + py * cos);
-      });
+      const place = (px: number, py: number, mul: number) => {
+        drawStud(half + px * cos - py * sin, half + px * sin + py * cos, mul);
+      };
+      // 4 slightly larger anchor corner bosses + 2 symmetric rivets per rail (12 total)
+      const corners: [number, number][] = [
+        [-m, -m],
+        [m, -m],
+        [m, m],
+        [-m, m],
+      ];
+      corners.forEach(([px, py]) => place(px, py, 1.16));
+      const railPts: [number, number][] = [
+        [-sideStep, -m],
+        [sideStep, -m],
+        [m, -sideStep],
+        [m, sideStep],
+        [sideStep, m],
+        [-sideStep, m],
+        [-m, sideStep],
+        [-m, -sideStep],
+      ];
+      railPts.forEach(([px, py]) => place(px, py, 0.92));
+    } else if (shape === 'hexagon' || shape === 'octagon') {
+      const sides = shape === 'hexagon' ? 6 : 8;
+      const startOffset = shape === 'hexagon' ? -Math.PI / 2 : -Math.PI / 8;
+      const apothem = Math.cos(Math.PI / sides);
+      const vertDist = outerR * midFrac * 0.96;
+      const edgeDist = outerR * apothem * midFrac;
+      for (let i = 0; i < sides; i++) {
+        const va = startOffset + rotRad + (i * Math.PI * 2) / sides;
+        drawStud(half + Math.cos(va) * vertDist, half + Math.sin(va) * vertDist, 1.12);
+        const ea = va + Math.PI / sides;
+        drawStud(half + Math.cos(ea) * edgeDist, half + Math.sin(ea) * edgeDist, 0.88);
+      }
     } else {
-      const count = shape === 'hexagon' ? 6 : shape === 'octagon' ? 8 : 12;
-      const startOffset =
-        shape === 'hexagon' ? -Math.PI / 2 : shape === 'octagon' ? -Math.PI / 8 : 0;
-      const dist = shape === 'circle' ? outerR * midFrac : outerR * midFrac * 0.92;
+      const count = 12;
+      const dist = outerR * midFrac;
       for (let i = 0; i < count; i++) {
-        const a = startOffset + rotRad + (i * Math.PI * 2) / count;
-        drawStud(half + Math.cos(a) * dist, half + Math.sin(a) * dist);
+        const a = rotRad + (i * Math.PI * 2) / count;
+        drawStud(half + Math.cos(a) * dist, half + Math.sin(a) * dist, 1.0);
       }
     }
   }
@@ -909,15 +1220,18 @@ export function drawBorder(
 const canvasFrameCache = new Map<string, HTMLCanvasElement>();
 
 /**
- * Renders a 4-rail 45°-mitered physical material picture frame (Wood, Gilded Gold,
- * Brushed Metal, Carved Stone, Stitched Leather) per-pixel ONLY inside the border band.
+ * Renders 4-rail 45°-mitered architectural picture & museum display frames:
+ * - walnut-wood: classic mitered hardwood picture frame + gilded inner liner
+ * - brushed-aluminum: modern anodized brushed gallery metal + archival spacer
+ * - museum-mat: sleek outer satin molding + textured cotton rag matboard + crisp 45° beveled white-core cut
+ * - brass-case: museum collector shadowbox casing + inlaid solid brushed-brass 45° mitered inner bevel
  */
 function renderPhysicalPictureFrame(
   fctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   band: number,
-  style: 'walnut-wood' | 'gilded-baroque' | 'brushed-aluminum' | 'stone-relief' | 'stitched-leather',
+  style: 'walnut-wood' | 'brushed-aluminum' | 'museum-mat' | 'brass-case',
   colorHex: string,
   accentHex: string
 ): void {
@@ -932,10 +1246,10 @@ function renderPhysicalPictureFrame(
   fctx.beginPath();
   fctx.rect(-40, -40, w + 80, h + 80);
   fctx.rect(band, band, w - band * 2, h - band * 2);
-  fctx.shadowColor = 'rgba(0,0,0,0.78)';
-  fctx.shadowBlur = Math.max(12, band * 0.72);
-  fctx.shadowOffsetX = Math.max(2, band * 0.14);
-  fctx.shadowOffsetY = Math.max(3, band * 0.2);
+  fctx.shadowColor = style === 'museum-mat' ? 'rgba(0,0,0,0.62)' : 'rgba(0,0,0,0.8)';
+  fctx.shadowBlur = Math.max(10, band * (style === 'museum-mat' ? 0.45 : 0.72));
+  fctx.shadowOffsetX = Math.max(2, band * 0.12);
+  fctx.shadowOffsetY = Math.max(3, band * 0.18);
   fctx.fillStyle = '#000';
   fctx.fill('evenodd');
   fctx.restore();
@@ -948,8 +1262,6 @@ function renderPhysicalPictureFrame(
   const imgData = octx.createImageData(w, h);
   const data = imgData.data;
 
-  const minDim = Math.min(w, h);
-
   for (let y = 0; y < h; y++) {
     const dTop = y;
     const dBot = h - 1 - y;
@@ -959,7 +1271,6 @@ function renderPhysicalPictureFrame(
       const dLeft = x;
       const dRight = w - 1 - x;
       if (!inVertBand && dLeft >= band && dRight >= band) {
-        // Fast skip entire interior opening!
         x = w - band - 1;
         continue;
       }
@@ -967,16 +1278,15 @@ function renderPhysicalPictureFrame(
       const d = Math.min(dTop, dBot, dLeft, dRight);
       if (d >= band) continue;
 
-      // Determine mitered rail (0=top, 1=left, 2=right, 3=bottom)
       let rail = 0;
       let alongPx = x;
       let railLight = 1.14;
-      let innerSlopeSign = 1; // +1 when inner edge faces light (bottom/right), -1 when facing away (top/left)
+      let innerSlopeSign = -1;
 
       if (d === dTop) {
         rail = 0;
         alongPx = x;
-        railLight = 1.16;
+        railLight = 1.15;
         innerSlopeSign = -1;
       } else if (d === dLeft) {
         rail = 1;
@@ -986,59 +1296,50 @@ function renderPhysicalPictureFrame(
       } else if (d === dRight) {
         rail = 2;
         alongPx = y;
-        railLight = 0.8;
+        railLight = 0.82;
         innerSlopeSign = 1;
       } else {
         rail = 3;
         alongPx = x;
-        railLight = 0.68;
+        railLight = 0.7;
         innerSlopeSign = 1;
       }
 
-      // Distance to 45° corner miter join
       const cornerDist = Math.min(
         Math.abs(dTop - dLeft),
         Math.abs(dTop - dRight),
         Math.abs(dBot - dLeft),
         Math.abs(dBot - dRight)
       );
-      const miterGroove = cornerDist < 1.35 && d < band * 0.88 ? 0.68 + (cornerDist / 1.35) * 0.32 : 1.0;
+      const miterGroove =
+        cornerDist < 1.3 && d < band * 0.88 ? 0.7 + (cornerDist / 1.3) * 0.3 : 1.0;
 
-      const u = clamp(d / band, 0, 1); // 0 = outer edge, 1 = inner artwork edge
-      const nx = x / minDim;
-      const ny = y / minDim;
+      const u = clamp(d / band, 0, 1);
       const alongNorm = alongPx / Math.max(20, band);
 
       let rgb: [number, number, number] = [baseRgb[0], baseRgb[1], baseRgb[2]];
 
       if (style === 'walnut-wood') {
-        // Authentic 45° mitered hardwood picture frame with inner gilt accent liner
         if (u > 0.88) {
-          // Thin inner gilded / cream liner fillet next to artwork
           const lu = (u - 0.88) / 0.12;
           const linerShade = (0.72 + Math.sin(lu * Math.PI) * 0.42) * (0.85 + innerSlopeSign * 0.18);
           rgb = [accRgb[0] * linerShade, accRgb[1] * linerShade, accRgb[2] * linerShade];
           if (u < 0.905 || u > 0.975) rgb = [rgb[0] * 0.42, rgb[1] * 0.42, rgb[2] * 0.42];
         } else {
-          const wu = u / 0.88; // 0..1 across wood molding
-          // Classic hardwood molding relief curve (outer lip -> recessed cove -> proud curved rail -> inner slope)
+          const wu = u / 0.88;
           let moldShade = 1.0;
           if (wu < 0.14) {
             moldShade = 0.65 + (wu / 0.14) * 0.55;
           } else if (wu < 0.24) {
-            // Subtle dark woodworking cove groove
             moldShade = 0.58 + Math.abs((wu - 0.19) / 0.05) * 0.35;
           } else if (wu < 0.82) {
-            // Proud gently-crowned main hardwood body
             const crown = Math.sin(((wu - 0.24) / 0.58) * Math.PI);
             moldShade = 0.86 + crown * 0.3;
           } else {
-            // Inner beveled slope down into artwork
             const st = (wu - 0.82) / 0.18;
             moldShade = (0.92 - st * 0.34) * (1 + innerSlopeSign * 0.22);
           }
 
-          // Directional hardwood grain running PARALLEL to each rail!
           const warp = fbm2D(alongNorm * 0.55 + rail * 3.1, wu * 2.2, 3, 29) * 0.45;
           const rings = Math.sin((wu * 6.5 + warp * 9.5 + rail * 0.7) * Math.PI * 2) * 0.5 + 0.5;
           const fineGrain = valueNoise2D(alongPx * 0.16, d * 1.1, 79 + rail * 13);
@@ -1048,68 +1349,7 @@ function renderPhysicalPictureFrame(
           const total = railLight * moldShade * woodTex * miterGroove;
           rgb = [baseRgb[0] * total, baseRgb[1] * total, baseRgb[2] * total];
         }
-      } else if (style === 'gilded-baroque') {
-        // Ornate European Museum Gilded Gold Frame (beaded outer trim + antique cove + fluted gold crest + liner)
-        if (u > 0.84) {
-          // Recessed cream/velvet museum liner fillet
-          const lu = (u - 0.84) / 0.16;
-          const grain = (valueNoise2D(x * 0.9, y * 0.9, 55) - 0.5) * 0.08;
-          const shade = (0.78 + Math.sin(lu * Math.PI) * 0.25 + grain) * (0.9 + innerSlopeSign * 0.14);
-          rgb = [accRgb[0] * shade, accRgb[1] * shade, accRgb[2] * shade];
-          if (u < 0.87) rgb = [rgb[0] * 0.35, rgb[1] * 0.35, rgb[2] * 0.35];
-        } else {
-          const gu = u / 0.84;
-          const patina = fbm2D(nx * 14, ny * 14, 3, 2014);
-          const leafGrain = (valueNoise2D(x * 0.8, y * 0.8, 91) - 0.5) * 0.1;
-          let relief = 1.0;
-          let tarnish = 0.85 + patina * 0.26;
-
-          if (gu < 0.14) {
-            // Outer oxidized bronze edge fillet
-            relief = 0.52 + (gu / 0.14) * 0.58;
-            tarnish *= 0.78;
-          } else if (gu < 0.30) {
-            // 3D Sculpted repeating pearl/bead trim along the rail!
-            const beadU = (gu - 0.14) / 0.16;
-            const beadPitch = Math.max(5, band * 0.18);
-            const beadPhase = ((alongPx % beadPitch) / beadPitch) * 2 - 1;
-            const beadY = beadU * 2 - 1;
-            const beadR2 = beadPhase * beadPhase + beadY * beadY;
-            if (beadR2 < 0.95) {
-              const dome = Math.sqrt(Math.max(0, 1 - beadR2));
-              relief = 0.62 + dome * 0.82 - beadPhase * 0.18 - beadY * 0.16;
-            } else {
-              relief = 0.32;
-              tarnish *= 0.65;
-            }
-          } else if (gu < 0.50) {
-            // Deep antique gilded cove channel
-            const cu = (gu - 0.3) / 0.2;
-            relief = 0.48 + Math.pow(Math.abs(cu - 0.5) * 2, 1.5) * 0.36;
-            tarnish *= 0.8;
-          } else if (gu < 0.84) {
-            // Proud fluted classical gold crest with carved leaf ridges
-            const fu = (gu - 0.5) / 0.34;
-            const flutePitch = Math.max(7, band * 0.26);
-            const flute = Math.sin((alongPx / flutePitch) * Math.PI * 2) * 0.5 + 0.5;
-            const crown = Math.sin(fu * Math.PI);
-            relief = 0.74 + crown * 0.44 + flute * crown * 0.28;
-          } else {
-            // Crisp inner gold bevel lip
-            const iu = (gu - 0.84) / 0.16;
-            relief = (1.15 - iu * 0.45) * (1 + innerSlopeSign * 0.18);
-          }
-
-          const mult = clamp(railLight * relief * tarnish * miterGroove + leafGrain, 0.15, 1.65);
-          // Rich metallic specular bloom into bright pale gold
-          if (mult > 1.05) {
-            rgb = mixRgb(baseRgb, [255, 250, 212], clamp((mult - 1.05) / 0.6, 0, 0.85));
-          } else {
-            rgb = [baseRgb[0] * mult, baseRgb[1] * mult, baseRgb[2] * mult];
-          }
-        }
       } else if (style === 'brushed-aluminum') {
-        // Modern Museum Anodized Brushed Metal Gallery Frame + thin inset archival spacer
         if (u > 0.86) {
           const lu = (u - 0.86) / 0.14;
           const spShade = 0.86 + Math.sin(lu * Math.PI) * 0.14;
@@ -1117,7 +1357,6 @@ function renderPhysicalPictureFrame(
           if (u < 0.89) rgb = [rgb[0] * 0.32, rgb[1] * 0.32, rgb[2] * 0.32];
         } else {
           const mu = u / 0.86;
-          // Razor-sharp directional brushed metal lines running along each rail
           const streak = valueNoise2D(alongPx * 0.045, d * 1.45, 311 + rail * 7);
           const micro = valueNoise2D(alongPx * 0.25, d * 1.8, 419);
           const brush = 0.84 + streak * 0.26 + (micro - 0.5) * 0.1;
@@ -1129,9 +1368,7 @@ function renderPhysicalPictureFrame(
             const it = (mu - 0.86) / 0.14;
             profile = (0.95 - it * 0.38) * (1 + innerSlopeSign * 0.24);
           } else {
-            // Sleek subtly-angled flat anodized metal face
-            const sheen = 0.96 + Math.sin(((alongPx / Math.max(w, h)) + mu * 0.25) * Math.PI) * 0.16;
-            profile = sheen;
+            profile = 0.96 + Math.sin((alongPx / Math.max(w, h) + mu * 0.25) * Math.PI) * 0.16;
           }
 
           const mult = railLight * profile * brush * miterGroove;
@@ -1141,73 +1378,101 @@ function renderPhysicalPictureFrame(
             rgb = [baseRgb[0] * mult, baseRgb[1] * mult, baseRgb[2] * mult];
           }
         }
-      } else if (style === 'stone-relief') {
-        // Carved Ashlar Stone Tablet Frame with block joints, chiseled bevels & mineral grit
-        const blockLen = Math.max(36, band * 2.2);
-        const blockPos = (alongPx + rail * 23) % blockLen;
-        const nearJoint = Math.min(blockPos, blockLen - blockPos);
-        const jointGroove = nearJoint < 2.2 && u > 0.08 && u < 0.92 ? 0.42 + (nearJoint / 2.2) * 0.58 : 1.0;
-
-        // Slight stone-to-stone color/brightness variation
-        const blockId = Math.floor((alongPx + rail * 23) / blockLen);
-        const blockTint = 0.92 + valueNoise2D(blockId * 3.7, rail * 5.3, 17) * 0.18;
-
-        const [f1, f2] = pvoronoi(nx, ny, 16, 88);
-        const crack = 1 - smooth(0.0, 0.048, f2 - f1);
-        const grit = (valueNoise2D(x * 0.95, y * 0.95, 211) - 0.5) * 0.24;
-        const mottle = fbm2D(nx * 10, ny * 10, 4, 103);
-
-        let chisel = 1.0;
-        if (u < 0.18) {
-          // Chiseled outer bevel
-          chisel = 0.65 + (u / 0.18) * 0.48;
-        } else if (u > 0.80) {
-          // Deep chiseled inner bevel
-          const it = (u - 0.8) / 0.2;
-          chisel = (0.92 - it * 0.44) * (1 + innerSlopeSign * 0.26);
-        } else if (u > 0.44 && u < 0.56) {
-          // Subtle carved architectural recess line
-          chisel = 0.72 + Math.abs((u - 0.5) / 0.06) * 0.24;
-        }
-
-        const stoneTex = (0.76 + (mottle - 0.5) * 0.34 + grit) * (1 - crack * 0.42) * blockTint;
-        const mult = clamp(railLight * chisel * stoneTex * jointGroove * miterGroove, 0.12, 1.38);
-        rgb = [baseRgb[0] * mult, baseRgb[1] * mult, baseRgb[2] * mult];
-      } else {
-        // 'stitched-leather': Hand-Bound Pebbled Leather Frame with Saddle Stitching
-        const [f1, f2, cid] = pvoronoi(nx, ny, 44, 71);
-        const pebble = smooth(0.015, 0.12, f2 - f1);
-        const dome = clamp(1 - f1 * 1.25, 0, 1);
-        const macro = fbm2D(nx * 6, ny * 6, 3, 19);
-
-        // Burnished darkened edges + soft padded cushion across center
-        let cushion = 0.82 + Math.sin(u * Math.PI) * 0.3;
-        if (u < 0.12) cushion *= 0.55 + (u / 0.12) * 0.45;
-        if (u > 0.88) cushion *= 0.52 + ((1 - u) / 0.12) * 0.48;
-
-        // Recessed saddle-stitch line near inner edge (u ≈ 0.74)
-        const stitchDist = Math.abs(u - 0.74);
-        const stitchPitch = Math.max(7, band * 0.24);
-        const stitchCycle = (alongPx % stitchPitch) / stitchPitch;
-        const inStitchThread = stitchDist < 0.042 && stitchCycle > 0.16 && stitchCycle < 0.76 && cornerDist > band * 0.18;
-        const inStitchHole = stitchDist < 0.068 && !inStitchThread && cornerDist > band * 0.18;
-
-        if (inStitchThread) {
-          const threadLit = (0.85 + Math.sin(((stitchCycle - 0.16) / 0.6) * Math.PI) * 0.35) * railLight;
-          rgb = [accRgb[0] * threadLit, accRgb[1] * threadLit, accRgb[2] * threadLit];
-        } else {
-          const leatherTex = 0.62 + pebble * 0.3 + dome * 0.14 + (cid - 0.5) * 0.08 + (macro - 0.5) * 0.16;
-          const holeDim = inStitchHole ? 0.56 : 1.0;
-          const mult = clamp(railLight * cushion * leatherTex * holeDim, 0.1, 1.35);
+      } else if (style === 'museum-mat') {
+        // Gallery Museum Double-Layered Frame:
+        // Slim outer architectural hardwood/ebony molding (0..0.24) + cotton rag matboard (0.24..0.90) + 45° beveled white-core inner cut (0.90..1.0)
+        if (u < 0.24) {
+          const fu = u / 0.24;
+          const fineGrain = valueNoise2D(alongPx * 0.12, d * 1.1, 141 + rail * 9);
+          let mold = 1.0;
+          if (fu < 0.18) {
+            mold = 0.74 + (fu / 0.18) * 0.42;
+          } else if (fu > 0.8) {
+            const it = (fu - 0.8) / 0.2;
+            mold = (0.96 - it * 0.38) * (1 + innerSlopeSign * 0.22);
+          } else {
+            mold = 0.94 + Math.sin(((fu - 0.18) / 0.62) * Math.PI) * 0.14;
+          }
+          const mult = railLight * mold * (0.9 + (fineGrain - 0.5) * 0.14) * miterGroove;
           rgb = [baseRgb[0] * mult, baseRgb[1] * mult, baseRgb[2] * mult];
+        } else if (u < 0.9) {
+          // Archival cotton rag matboard with fine tactile paper tooth & realistic cast shadow from outer frame lip!
+          const mu = (u - 0.24) / 0.66;
+          const paperGrain =
+            (valueNoise2D(x * 0.85, y * 0.85, 613) - 0.5) * 0.045 +
+            (valueNoise2D(x * 0.35, y * 0.35, 317) - 0.5) * 0.025;
+          // Cast shadow from outer frame onto top/left of matboard
+          const frameLipShadow =
+            mu < 0.16
+              ? 1 - (1 - mu / 0.16) * (innerSlopeSign < 0 ? 0.26 : 0.1)
+              : 1.0;
+          // Subtle studio lighting falloff across the whole mat
+          const studioLit = 1.03 - (x / w) * 0.05 - (y / h) * 0.06;
+          const mult = frameLipShadow * studioLit + paperGrain;
+          rgb = [accRgb[0] * mult, accRgb[1] * mult, accRgb[2] * mult];
+          if (u < 0.258) rgb = [rgb[0] * 0.58, rgb[1] * 0.58, rgb[2] * 0.58];
+        } else {
+          // Signature 45° beveled museum white-core cut edge!
+          const bu = (u - 0.9) / 0.1;
+          const coreWhite: [number, number, number] = [248, 245, 238];
+          const bevelShade =
+            innerSlopeSign > 0
+              ? 0.98 + Math.sin(bu * Math.PI) * 0.08
+              : 0.68 + (1 - bu) * 0.12;
+          const cornerCrease = cornerDist < 1.2 ? 0.82 : 1.0;
+          rgb = [
+            coreWhite[0] * bevelShade * cornerCrease,
+            coreWhite[1] * bevelShade * cornerCrease,
+            coreWhite[2] * bevelShade * cornerCrease,
+          ];
+          if (u < 0.915) {
+            rgb = mixRgb(rgb, accRgb, 0.35);
+          }
+        }
+      } else {
+        // 'brass-case': Collector's Museum Shadowbox — deep satin lacquered casing + inlaid solid brushed-brass 45° inner bevel!
+        if (u < 0.6) {
+          const cu = u / 0.6;
+          const micro = valueNoise2D(alongPx * 0.08, d * 1.2, 509 + rail * 11);
+          let casing = 1.0;
+          if (cu < 0.14) {
+            casing = 0.68 + (cu / 0.14) * 0.5;
+          } else if (cu > 0.86) {
+            const st = (cu - 0.86) / 0.14;
+            casing = 0.95 - st * 0.45;
+          } else {
+            const sheen = Math.sin((alongPx / Math.max(w, h) + cu * 0.3) * Math.PI) * 0.12;
+            casing = 0.9 + Math.sin(((cu - 0.14) / 0.72) * Math.PI) * 0.14 + sheen;
+          }
+          const mult = railLight * casing * (0.92 + (micro - 0.5) * 0.12) * miterGroove;
+          rgb = [baseRgb[0] * mult, baseRgb[1] * mult, baseRgb[2] * mult];
+        } else if (u < 0.66) {
+          // Deep crisp rabbet shadow separating outer casing from inlaid brass liner
+          const dark = 0.32 + Math.abs((u - 0.63) / 0.03) * 0.18;
+          rgb = [baseRgb[0] * dark, baseRgb[1] * dark, baseRgb[2] * dark];
+        } else if (u < 0.93) {
+          // Solid inlaid brushed-brass 45° beveled liner!
+          const bu = (u - 0.66) / 0.27;
+          const streak = valueNoise2D(alongPx * 0.05, d * 1.5, 811 + rail * 17);
+          const ridge = Math.sin(bu * Math.PI);
+          const sheen = 0.92 + Math.sin((alongPx / Math.max(w, h) * 1.4 + bu * 0.4) * Math.PI) * 0.22;
+          const slope = 0.86 + ridge * 0.36 + (bu > 0.5 ? innerSlopeSign * 0.2 : -innerSlopeSign * 0.1);
+          const mult = railLight * slope * sheen * (0.86 + streak * 0.24) * miterGroove;
+          if (mult > 1.12) {
+            rgb = mixRgb(accRgb, [255, 249, 224], clamp((mult - 1.12) / 0.55, 0, 0.78));
+          } else {
+            rgb = [accRgb[0] * mult, accRgb[1] * mult, accRgb[2] * mult];
+          }
+        } else {
+          // Dark velvet shadow step inside brass lip
+          rgb = [baseRgb[0] * 0.36, baseRgb[1] * 0.36, baseRgb[2] * 0.36];
         }
       }
 
-      // Crisp 1px outer highlight & inner rim dark contact line
       if (d < 1.2) {
-        const edgeBoost = rail <= 1 ? 1.18 : 0.65;
+        const edgeBoost = rail <= 1 ? 1.16 : 0.68;
         rgb = [rgb[0] * edgeBoost, rgb[1] * edgeBoost, rgb[2] * edgeBoost];
-      } else if (d > band - 1.5) {
+      } else if (d > band - 1.3 && style !== 'museum-mat') {
         rgb = [rgb[0] * 0.48, rgb[1] * 0.48, rgb[2] * 0.48];
       }
 
@@ -1220,69 +1485,192 @@ function renderPhysicalPictureFrame(
   }
 
   octx.putImageData(imgData, 0, 0);
-
-  // Add 4 forged brass corner book-protectors with rivets on 'stitched-leather'
-  if (style === 'stitched-leather') {
-    const leg = Math.max(18, Math.round(band * 1.45));
-    const thick = Math.max(8, Math.round(band * 0.48));
-    const corners: [number, number, number, number][] = [
-      [0, 0, 1, 1],
-      [w, 0, -1, 1],
-      [w, h, -1, -1],
-      [0, h, 1, -1],
-    ];
-    corners.forEach(([cx, cy, sx, sy]) => {
-      octx.save();
-      octx.translate(cx, cy);
-      octx.scale(sx, sy);
-
-      // L-shaped chamfered brass corner bracket
-      octx.beginPath();
-      octx.moveTo(0, 0);
-      octx.lineTo(leg, 0);
-      octx.lineTo(leg - thick * 0.35, thick);
-      octx.lineTo(thick, thick);
-      octx.lineTo(thick, leg - thick * 0.35);
-      octx.lineTo(0, leg);
-      octx.closePath();
-
-      const grad = octx.createLinearGradient(0, 0, leg, leg);
-      grad.addColorStop(0, `rgb(${clamp(accRgb[0] * 1.3 + 35, 0, 255)},${clamp(accRgb[1] * 1.3 + 25, 0, 255)},${clamp(accRgb[2] * 1.2 + 10, 0, 255)})`);
-      grad.addColorStop(0.55, `rgb(${accRgb[0]},${accRgb[1]},${accRgb[2]})`);
-      grad.addColorStop(1, `rgb(${Math.round(accRgb[0] * 0.45)},${Math.round(accRgb[1] * 0.4)},${Math.round(accRgb[2] * 0.35)})`);
-
-      octx.shadowColor = 'rgba(0,0,0,0.65)';
-      octx.shadowBlur = 4;
-      octx.fillStyle = grad;
-      octx.fill();
-      octx.shadowColor = 'transparent';
-      octx.strokeStyle = 'rgba(0,0,0,0.65)';
-      octx.lineWidth = 1.2;
-      octx.stroke();
-
-      // Miniature brass rivets
-      const rivR = Math.max(1.8, thick * 0.16);
-      const rivets: [number, number][] = [
-        [leg * 0.72, thick * 0.5],
-        [thick * 0.5, leg * 0.72],
-        [thick * 0.48, thick * 0.48],
-      ];
-      rivets.forEach(([rx, ry]) => {
-        octx.beginPath();
-        octx.arc(rx, ry, rivR, 0, Math.PI * 2);
-        octx.fillStyle = 'rgba(255,248,215,0.85)';
-        octx.fill();
-        octx.strokeStyle = 'rgba(40,25,10,0.85)';
-        octx.lineWidth = 0.8;
-        octx.stroke();
-      });
-
-      octx.restore();
-    });
-  }
-
   fctx.drawImage(frameOff, 0, 0);
 }
+
+/**
+ * Renders 'folio-plate': Museum Lithograph / Luxury Hardcover Bookplate Frame.
+ * Crisp matte linen/vellum outer plate margin, subtle debossed plate mark,
+ * vector-sharp multi-weight metallic foil rules, and classical corner cartouches.
+ */
+function renderFolioPlateFrame(
+  fctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  band: number,
+  colorHex: string,
+  accentHex: string
+): void {
+  const baseRgb = hexToRgb(colorHex);
+  const accRgb = hexToRgb(accentHex);
+
+  // 1. Soft inner drop shadow cast onto artwork opening
+  fctx.save();
+  fctx.beginPath();
+  fctx.rect(band, band, w - band * 2, h - band * 2);
+  fctx.clip();
+  fctx.beginPath();
+  fctx.rect(-30, -30, w + 60, h + 60);
+  fctx.rect(band, band, w - band * 2, h - band * 2);
+  fctx.shadowColor = 'rgba(0,0,0,0.72)';
+  fctx.shadowBlur = Math.max(10, band * 0.55);
+  fctx.shadowOffsetX = 1.5;
+  fctx.shadowOffsetY = 2.5;
+  fctx.fillStyle = '#000';
+  fctx.fill('evenodd');
+  fctx.restore();
+
+  // 2. Matte archival linen/vellum outer border body (evenodd cutout)
+  fctx.save();
+  fctx.beginPath();
+  fctx.rect(0, 0, w, h);
+  fctx.rect(band, band, w - band * 2, h - band * 2);
+  fctx.clip('evenodd');
+
+  // Subtle studio directional gradient across the folio margin
+  const bgGrad = fctx.createLinearGradient(0, 0, w, h);
+  bgGrad.addColorStop(
+    0,
+    `rgb(${clamp(baseRgb[0] * 1.12 + 6, 0, 255)},${clamp(baseRgb[1] * 1.12 + 6, 0, 255)},${clamp(baseRgb[2] * 1.12 + 6, 0, 255)})`
+  );
+  bgGrad.addColorStop(0.5, `rgb(${baseRgb[0]},${baseRgb[1]},${baseRgb[2]})`);
+  bgGrad.addColorStop(
+    1,
+    `rgb(${Math.round(baseRgb[0] * 0.82)},${Math.round(baseRgb[1] * 0.82)},${Math.round(baseRgb[2] * 0.82)})`
+  );
+  fctx.fillStyle = bgGrad;
+  fctx.fillRect(0, 0, w, h);
+
+  // Fine subtle tactile bookcloth/paper micro-texture overlay
+  const grainOff = document.createElement('canvas');
+  grainOff.width = 128;
+  grainOff.height = 128;
+  const gctx = grainOff.getContext('2d')!;
+  const gd = gctx.createImageData(128, 128);
+  for (let py = 0; py < 128; py++) {
+    for (let px = 0; px < 128; px++) {
+      const idx = (py * 128 + px) * 4;
+      const n = valueNoise2D(px * 0.9, py * 0.9, 307);
+      const weave = ((px % 2 === 0 ? 1 : -1) + (py % 2 === 0 ? 1 : -1)) * 0.04;
+      const v = n > 0.5 ? 255 : 0;
+      gd.data[idx] = v;
+      gd.data[idx + 1] = v;
+      gd.data[idx + 2] = v;
+      gd.data[idx + 3] = Math.round(clamp(Math.abs(n - 0.5) * 28 + Math.abs(weave) * 24, 0, 26));
+    }
+  }
+  gctx.putImageData(gd, 0, 0);
+  const pat = fctx.createPattern(grainOff, 'repeat');
+  if (pat) {
+    fctx.fillStyle = pat;
+    fctx.fillRect(0, 0, w, h);
+  }
+  fctx.restore();
+
+  // 3. Metallic Foil Gradient (gleams top-left -> rich warm gold -> deep bronze bottom-right)
+  const foilGrad = fctx.createLinearGradient(0, 0, w, h);
+  foilGrad.addColorStop(
+    0,
+    `rgb(${clamp(accRgb[0] * 1.24 + 28, 0, 255)},${clamp(accRgb[1] * 1.22 + 22, 0, 255)},${clamp(accRgb[2] * 1.15 + 14, 0, 255)})`
+  );
+  foilGrad.addColorStop(0.45, `rgb(${accRgb[0]},${accRgb[1]},${accRgb[2]})`);
+  foilGrad.addColorStop(
+    0.72,
+    `rgb(${clamp(accRgb[0] * 1.14 + 16, 0, 255)},${clamp(accRgb[1] * 1.12 + 12, 0, 255)},${clamp(accRgb[2] * 1.06 + 8, 0, 255)})`
+  );
+  foilGrad.addColorStop(
+    1,
+    `rgb(${Math.round(accRgb[0] * 0.68)},${Math.round(accRgb[1] * 0.65)},${Math.round(accRgb[2] * 0.6)})`
+  );
+
+  const outerPad = Math.max(4, band * 0.28);
+  const midPad = Math.max(7, band * 0.52);
+  const innerPad = band;
+  const fineLw = Math.max(1, band * 0.038);
+  const boldLw = Math.max(1.5, band * 0.068);
+
+  // Subtle debossed shadow under foil lines
+  fctx.save();
+  fctx.strokeStyle = 'rgba(0,0,0,0.45)';
+  fctx.lineWidth = boldLw;
+  fctx.strokeRect(midPad + 0.8, midPad + 0.8, w - midPad * 2, h - midPad * 2);
+
+  // Outer fine foil hairline
+  fctx.strokeStyle = foilGrad;
+  fctx.globalAlpha = 0.72;
+  fctx.lineWidth = fineLw;
+  fctx.strokeRect(outerPad, outerPad, w - outerPad * 2, h - outerPad * 2);
+
+  // Main stepped foil rule with notched inset corners!
+  fctx.globalAlpha = 0.96;
+  fctx.lineWidth = boldLw;
+  const notch = Math.max(8, band * 0.62);
+  const x0 = midPad;
+  const y0 = midPad;
+  const x1 = w - midPad;
+  const y1 = h - midPad;
+
+  fctx.beginPath();
+  fctx.moveTo(x0 + notch, y0);
+  fctx.lineTo(x1 - notch, y0);
+  fctx.lineTo(x1 - notch, y0 + notch * 0.42);
+  fctx.lineTo(x1 - notch * 0.42, y0 + notch * 0.42);
+  fctx.lineTo(x1 - notch * 0.42, y0 + notch);
+  fctx.lineTo(x1, y0 + notch);
+  fctx.lineTo(x1, y1 - notch);
+  fctx.lineTo(x1 - notch * 0.42, y1 - notch);
+  fctx.lineTo(x1 - notch * 0.42, y1 - notch * 0.42);
+  fctx.lineTo(x1 - notch, y1 - notch * 0.42);
+  fctx.lineTo(x1 - notch, y1);
+  fctx.lineTo(x0 + notch, y1);
+  fctx.lineTo(x0 + notch, y1 - notch * 0.42);
+  fctx.lineTo(x0 + notch * 0.42, y1 - notch * 0.42);
+  fctx.lineTo(x0 + notch * 0.42, y1 - notch);
+  fctx.lineTo(x0, y1 - notch);
+  fctx.lineTo(x0, y0 + notch);
+  fctx.lineTo(x0 + notch * 0.42, y0 + notch);
+  fctx.lineTo(x0 + notch * 0.42, y0 + notch * 0.42);
+  fctx.lineTo(x0 + notch, y0 + notch * 0.42);
+  fctx.closePath();
+  fctx.stroke();
+
+  // Crisp inner artwork rim bezel (foil + dark inner contact line)
+  fctx.lineWidth = Math.max(1.2, band * 0.048);
+  fctx.strokeRect(innerPad - 0.5, innerPad - 0.5, w - innerPad * 2 + 1, h - innerPad * 2 + 1);
+
+  // Refined geometric corner diamond cartouches inside the 4 corner squares
+  const sqSize = Math.max(5, band * 0.34);
+  const corners: [number, number][] = [
+    [outerPad + sqSize * 0.65, outerPad + sqSize * 0.65],
+    [w - outerPad - sqSize * 0.65, outerPad + sqSize * 0.65],
+    [w - outerPad - sqSize * 0.65, h - outerPad - sqSize * 0.65],
+    [outerPad + sqSize * 0.65, h - outerPad - sqSize * 0.65],
+  ];
+  fctx.fillStyle = foilGrad;
+  corners.forEach(([cx, cy]) => {
+    const r = sqSize * 0.42;
+    fctx.beginPath();
+    fctx.moveTo(cx, cy - r);
+    fctx.lineTo(cx + r, cy);
+    fctx.lineTo(cx, cy + r);
+    fctx.lineTo(cx - r, cy);
+    fctx.closePath();
+    fctx.fill();
+  });
+
+  // Subtle outer bevel edge
+  fctx.globalAlpha = 1;
+  fctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  fctx.lineWidth = 1;
+  fctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+  fctx.restore();
+}
+
+const LEGACY_CANVAS_FRAME_MAP: Record<string, CanvasFrameConfig['style']> = {
+  'gilded-baroque': 'folio-plate',
+  'stone-relief': 'museum-mat',
+  'stitched-leather': 'brass-case',
+};
 
 export function drawCanvasFrame(
   ctx: CanvasRenderingContext2D,
@@ -1290,9 +1678,10 @@ export function drawCanvasFrame(
   h: number,
   frame: CanvasFrameConfig
 ): void {
-  if (frame.style === 'none' || frame.opacity <= 0.01) return;
+  const effectiveStyle = LEGACY_CANVAS_FRAME_MAP[frame.style] ?? frame.style;
+  if (effectiveStyle === 'none' || frame.opacity <= 0.01) return;
 
-  const key = `cf3_${w}_${h}_${frame.style}_${frame.color}_${frame.accentColor}_${frame.thickness.toFixed(3)}_${frame.opacity.toFixed(2)}`;
+  const key = `cf4_${w}_${h}_${effectiveStyle}_${frame.color}_${frame.accentColor}_${frame.thickness.toFixed(3)}_${frame.opacity.toFixed(2)}`;
   let cached = canvasFrameCache.get(key);
 
   if (!cached) {
@@ -1309,8 +1698,7 @@ export function drawCanvasFrame(
 
     fctx.save();
 
-    if (frame.style === 'thin-line') {
-      // Preserved Minimal Hairline Frame
+    if (effectiveStyle === 'thin-line') {
       fctx.shadowColor = 'rgba(0,0,0,0.65)';
       fctx.shadowBlur = 6;
       fctx.strokeStyle = col;
@@ -1333,8 +1721,7 @@ export function drawCanvasFrame(
         fctx.lineTo(cx, cy + sy * tick);
         fctx.stroke();
       });
-    } else if (frame.style === 'polaroid-dossier') {
-      // Preserved Vintage Photo / Investigation Dossier Frame
+    } else if (effectiveStyle === 'polaroid-dossier') {
       const side = Math.max(12, Math.round(m * 1.05));
       const bottom = Math.round(side * 2.4);
 
@@ -1374,10 +1761,13 @@ export function drawCanvasFrame(
       fctx.strokeStyle = 'rgba(0,0,0,0.28)';
       fctx.lineWidth = 1.2;
       fctx.strokeRect(side, side, w - side * 2, h - side - bottom);
+    } else if (effectiveStyle === 'folio-plate') {
+      const band = Math.max(18, Math.round(minDim * clamp(frame.thickness * 1.55, 0.04, 0.18)));
+      renderFolioPlateFrame(fctx, w, h, band, col, acc);
     } else {
-      // 5 Realistic Physical Material Picture Frames!
-      const band = Math.max(14, Math.round(minDim * clamp(frame.thickness * 1.35, 0.028, 0.16)));
-      renderPhysicalPictureFrame(fctx, w, h, band, frame.style, col, acc);
+      const mult = effectiveStyle === 'museum-mat' ? 1.85 : 1.35;
+      const band = Math.max(14, Math.round(minDim * clamp(frame.thickness * mult, 0.03, 0.2)));
+      renderPhysicalPictureFrame(fctx, w, h, band, effectiveStyle, col, acc);
     }
 
     fctx.restore();

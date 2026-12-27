@@ -57,35 +57,61 @@ export const BackgroundPanel: React.FC<BackgroundPanelProps> = ({
         </div>
       </div>
 
-      {/* Clean flat grid of 14 crisp tactile textures (no awkward categories!) */}
+      {/* Clean flat grid of 14 crisp tactile textures + selectable pattern motifs */}
       {background.mode === 'texture' && (
-        <div>
-          <SectionHeader title={t.background.texturesTitle} />
-          <div className="grid grid-cols-2 gap-1.5">
-            {TEXTURE_PRESETS.map((tex) => {
-              const active = background.textureId === tex.id;
-              return (
-                <button
-                  key={tex.id}
-                  type="button"
-                  onClick={() => onChange({ textureId: tex.id })}
-                  className={`flex items-center gap-2 p-2 rounded-lg border text-left transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#262630] border-[#d99b38]'
-                      : 'bg-[#1b1b21] border-[#2a2a33] hover:border-[#3e3e4c]'
-                  }`}
-                >
-                  <div
-                    className="w-6 h-6 rounded-md shrink-0 border border-white/20"
-                    style={{ background: tex.previewGradient }}
-                  />
-                  <span className="text-[11px] text-[#e0e0e8] leading-tight">
-                    {t.background.textures[tex.id]}
-                  </span>
-                </button>
-              );
-            })}
+        <div className="space-y-3">
+          <div>
+            <SectionHeader title={t.background.texturesTitle} />
+            <div className="grid grid-cols-2 gap-1.5">
+              {TEXTURE_PRESETS.map((tex) => {
+                const active = background.textureId === tex.id;
+                return (
+                  <button
+                    key={tex.id}
+                    type="button"
+                    onClick={() => onChange({ textureId: tex.id })}
+                    className={`flex items-center gap-2 p-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#262630] border-[#d99b38]'
+                        : 'bg-[#1b1b21] border-[#2a2a33] hover:border-[#3e3e4c]'
+                    }`}
+                  >
+                    <div
+                      className="w-6 h-6 rounded-md shrink-0 border border-white/20"
+                      style={{ background: tex.previewGradient }}
+                    />
+                    <span className="text-[11px] text-[#e0e0e8] leading-tight">
+                      {t.background.textures[tex.id]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          {(background.textureId === 'damask' ||
+            background.textureId === 'art-deco' ||
+            background.textureId === 'arcane-mist') && (
+            <div className="bg-[#1b1b21] p-2.5 rounded-lg border border-[#2a2a33] space-y-2">
+              <SectionHeader title={t.background.patternVariantTitle} />
+              <div className="grid grid-cols-2 gap-1.5">
+                {t.background.patternVariants[background.textureId].map((label, idx) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => onChange({ textureVariant: idx })}
+                    className={`py-1.5 px-2 rounded border text-[11px] transition-colors cursor-pointer ${
+                      (background.textureVariant ?? 0) === idx
+                        ? 'bg-[#282832] border-[#d99b38] text-white font-medium'
+                        : 'bg-[#141418] border-[#2a2a33] text-[#a0a0ae] hover:border-[#3e3e4b]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

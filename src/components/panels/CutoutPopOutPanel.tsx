@@ -128,11 +128,17 @@ export const CutoutPopOutPanel: React.FC<CutoutPopOutPanelProps> = ({
           </button>
 
           {aiProgress && (
-            <div className="w-full h-1 bg-[#121216] rounded-full overflow-hidden">
-              <div
-                className="h-full bg-[#d99b38] transition-all duration-200"
-                style={{ width: `${aiProgress.percent}%` }}
-              />
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-[#f0c068]">
+                <span className="truncate">{aiProgress.label}</span>
+                <span className="font-mono font-semibold shrink-0 ml-2">{aiProgress.percent}%</span>
+              </div>
+              <div className="w-full h-1.5 bg-[#121216] rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#d99b38] transition-all duration-150"
+                  style={{ width: `${aiProgress.percent}%` }}
+                />
+              </div>
             </div>
           )}
 
@@ -270,14 +276,36 @@ export const CutoutPopOutPanel: React.FC<CutoutPopOutPanelProps> = ({
         <SectionHeader title={t.cutout.edgeSectionTitle} />
 
         <SliderControl
+          label={t.cutout.edgeTighten}
+          value={subjectEdge.edgeTighten ?? 0}
+          min={0}
+          max={100}
+          step={1}
+          unit="%"
+          defaultValue={0}
+          onChange={(v) => onChangeSubjectEdge({ edgeTighten: v })}
+        />
+
+        <SliderControl
+          label={t.cutout.decontaminate}
+          value={subjectEdge.decontaminate ?? 0}
+          min={0}
+          max={100}
+          step={1}
+          unit="%"
+          defaultValue={0}
+          onChange={(v) => onChangeSubjectEdge({ decontaminate: v })}
+        />
+
+        <SliderControl
           label={t.cutout.chokePx}
-          value={subjectEdge.chokePx}
+          value={Number(subjectEdge.chokePx.toFixed(1))}
           min={0}
           max={5}
-          step={0.5}
+          step={0.1}
           unit="px"
           defaultValue={0}
-          onChange={(v) => onChangeSubjectEdge({ chokePx: v })}
+          onChange={(v) => onChangeSubjectEdge({ chokePx: Math.round(v * 10) / 10 })}
         />
 
         <label className="flex items-center justify-between text-xs text-[#d4d4dc] cursor-pointer pt-1">
@@ -321,13 +349,13 @@ export const CutoutPopOutPanel: React.FC<CutoutPopOutPanelProps> = ({
 
             <SliderControl
               label={t.cutout.strokeWidth}
-              value={subjectEdge.strokeWidth}
-              min={0.5}
+              value={Number(subjectEdge.strokeWidth.toFixed(1))}
+              min={0.1}
               max={12}
-              step={0.5}
+              step={0.1}
               unit="px"
-              defaultValue={3}
-              onChange={(v) => onChangeSubjectEdge({ strokeWidth: v })}
+              defaultValue={1.5}
+              onChange={(v) => onChangeSubjectEdge({ strokeWidth: Math.round(v * 10) / 10 })}
             />
 
             <SliderControl
@@ -335,7 +363,7 @@ export const CutoutPopOutPanel: React.FC<CutoutPopOutPanelProps> = ({
               value={Math.round(subjectEdge.strokeSoftness * 100)}
               min={0}
               max={100}
-              step={5}
+              step={1}
               unit="%"
               defaultValue={15}
               onChange={(v) => onChangeSubjectEdge({ strokeSoftness: v / 100 })}
@@ -344,9 +372,9 @@ export const CutoutPopOutPanel: React.FC<CutoutPopOutPanelProps> = ({
             <SliderControl
               label={t.cutout.strokeOpacity}
               value={Math.round(subjectEdge.strokeOpacity * 100)}
-              min={10}
+              min={1}
               max={100}
-              step={2}
+              step={1}
               unit="%"
               defaultValue={100}
               onChange={(v) => onChangeSubjectEdge({ strokeOpacity: v / 100 })}

@@ -7,6 +7,8 @@ import {
   Trash2,
   BookmarkPlus,
   Clock,
+  PencilLine,
+  X,
 } from 'lucide-react';
 import {
   CanvasSizeConfig,
@@ -31,6 +33,10 @@ interface PreviewSidebarProps {
   onSavePreset: (name: string) => void;
   onLoadPreset: (preset: SavedPreset) => void;
   onDeletePreset: (id: string) => void;
+  onRestoreRecent: (id: string) => void;
+  onRedownloadRecent: (id: string) => void;
+  onDeleteRecent: (id: string) => void;
+  onClearRecent: () => void;
 }
 
 export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
@@ -47,6 +53,10 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
   onSavePreset,
   onLoadPreset,
   onDeletePreset,
+  onRestoreRecent,
+  onRedownloadRecent,
+  onDeleteRecent,
+  onClearRecent,
 }) => {
   const [copied, setCopied] = useState(false);
   const [presetNameInput, setPresetNameInput] = useState('');
@@ -257,27 +267,72 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
         )}
       </div>
 
-      {/* Recent Exports */}
+      {/* Recent Exports (Click to Re-Edit Full Project Snapshot!) */}
       {recentTokens.length > 0 && (
         <div className="p-3.5 space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#8e8e9c] uppercase">
-            <Clock className="w-3 h-3" />
-            {t.exportPanel.recent} ({recentTokens.length})
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#8e8e9c]">
+              <Clock className="w-3 h-3 shrink-0" />
+              <span className="truncate">{t.exportPanel.recent}</span>
+              <span className="font-mono text-[10px] text-[#6e6e7c]">({recentTokens.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={onClearRecent}
+              className="text-[10px] text-[#787886] hover:text-[#f87171] cursor-pointer shrink-0 ml-1"
+            >
+              {t.exportPanel.recentClearAll}
+            </button>
           </div>
           <div className="grid grid-cols-3 gap-1.5">
             {recentTokens.map((item) => (
-              <a
+              <div
                 key={item.id}
-                href={item.dataUrl}
-                download={`${item.name}.${item.format === 'jpeg' ? 'jpg' : item.format}`}
-                title={`${item.name} (${item.width}×${item.height})`}
-                className="relative aspect-square rounded-lg bg-checkerboard border border-[#2a2a33] hover:border-[#d99b38] overflow-hidden p-0.5"
+                className="group relative aspect-square rounded-lg bg-checkerboard border border-[#2a2a33] hover:border-[#d99b38] overflow-hidden"
               >
-                <img src={item.dataUrl} alt={item.name} className="w-full h-full object-contain" />
-                <span className="absolute bottom-0.5 right-0.5 text-[8px] font-mono bg-black/75 text-white px-1 rounded uppercase">
+                <button
+                  type="button"
+                  onClick={() => onRestoreRecent(item.id)}
+                  title={`${item.name} (${item.width}×${item.height}) — ${t.exportPanel.recentEditHint}`}
+                  className="w-full h-full p-0.5 block cursor-pointer"
+                >
+                  <img
+                    src={item.dataUrl}
+                    alt={item.name}
+                    className="w-full h-full object-contain"
+                  />
+                  <div className="absolute inset-0 bg-[#0e0e12]/72 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-0.5 text-white">
+                    <PencilLine className="w-3.5 h-3.5 text-[#f0c068]" />
+                    <span className="text-[9px] font-medium leading-tight">
+                      {t.exportPanel.recentEditHint}
+                    </span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  title={t.exportPanel.recentQuickDownload}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRedownloadRecent(item.id);
+                  }}
+                  className="absolute top-0.5 left-0.5 p-0.5 rounded bg-black/75 text-[#d4d4dc] hover:text-[#f0c068] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                >
+                  <Download className="w-2.5 h-2.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteRecent(item.id);
+                  }}
+                  className="absolute top-0.5 right-0.5 p-0.5 rounded bg-black/75 text-[#a0a0ae] hover:text-[#f87171] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+                <span className="pointer-events-none absolute bottom-0.5 right-0.5 text-[8px] font-mono bg-black/75 text-white px-1 rounded uppercase">
                   {item.format === 'jpeg' ? 'jpg' : item.format}
                 </span>
-              </a>
+              </div>
             ))}
           </div>
         </div>

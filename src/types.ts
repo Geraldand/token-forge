@@ -28,11 +28,11 @@ export type FrameMaterialId =
   | 'bronze'
   | 'brushed-steel'
   | 'aged-gold'
-  | 'carved-stone'
+  | 'patina-copper'
   | 'walnut-wood'
-  | 'obsidian'
+  | 'smoked-titanium'
   | 'ivory-bone'
-  | 'leather-wrap'
+  | 'gloss-lacquer'
   | 'enamel-jade';
 
 export type FrameStyle = 'clean' | 'bevel' | 'groove' | 'stepped' | 'studded';
@@ -67,10 +67,10 @@ export type CanvasFrameStyle =
   | 'thin-line'
   | 'polaroid-dossier'
   | 'walnut-wood'
-  | 'gilded-baroque'
   | 'brushed-aluminum'
-  | 'stone-relief'
-  | 'stitched-leather';
+  | 'museum-mat'
+  | 'folio-plate'
+  | 'brass-case';
 
 export interface CanvasFrameConfig {
   style: CanvasFrameStyle;
@@ -128,22 +128,23 @@ export type BackgroundMode = 'texture' | 'solid' | 'gradient' | 'image' | 'trans
 export type TextureId =
   | 'parchment'
   | 'crimson'
-  | 'stone'
-  | 'slate'
-  | 'leather'
-  | 'wood'
-  | 'linen'
-  | 'concrete'
   | 'marble'
-  | 'brushed-metal'
   | 'blueprint'
-  | 'starfield'
   | 'paper'
-  | 'baize';
+  | 'baize'
+  | 'starfield'
+  | 'watercolor'
+  | 'damask'
+  | 'nautical'
+  | 'washi-gold'
+  | 'arcane-mist'
+  | 'ember-dusk'
+  | 'art-deco';
 
 export interface BackgroundConfig {
   mode: BackgroundMode;
   textureId: TextureId;
+  textureVariant: number;
   color: string;
   gradientColor2: string;
   gradientType: 'radial' | 'linear';
@@ -161,6 +162,7 @@ export type FilterPresetId =
   | 'cool'
   | 'vivid'
   | 'muted'
+  | 'dramatic'
   | 'vintage'
   | 'bw';
 
@@ -170,10 +172,58 @@ export interface ImageAdjustments {
   saturation: number;
   hue: number;
   warmth: number;
+  tint: number;
+  highlights: number;
+  shadows: number;
+  bloom: number;
   clarity: number;
+  sharpen: number;
+  texture: number;
+  deblur: number;
   denoise: number;
   sepia: number;
   filterPreset: FilterPresetId;
+}
+
+export type ParticleStyle =
+  | 'none'
+  | 'embers'
+  | 'arcane'
+  | 'snow'
+  | 'starlight'
+  | 'mist'
+  | 'rain'
+  | 'petals'
+  | 'lightning';
+
+export type ParticleLayer = 'inside' | 'above-frame';
+
+export interface ParticleConfig {
+  style: ParticleStyle;
+  density: number; // 10 - 100
+  size: number; // 0.5 - 2.2
+  opacity: number; // 0 - 1
+  color: string;
+  seed: number;
+  layer: ParticleLayer;
+}
+
+export type FxBrushMode =
+  | 'fx-glow'
+  | 'fx-sparkle'
+  | 'fx-dodge'
+  | 'fx-burn'
+  | 'fx-tint'
+  | 'fx-saturate'
+  | 'fx-smoke'
+  | 'fx-ember'
+  | 'fx-erase';
+
+export interface FxBrushConfig {
+  mode: FxBrushMode;
+  size: number;
+  intensity: number; // 0.1 - 1
+  color: string;
 }
 
 export interface ImageTransform {
@@ -189,8 +239,12 @@ export type PopOutMode = 'arc' | 'brush' | 'both' | 'full';
 export type EdgeStrokeDirection = 'inner' | 'outer';
 
 export interface SubjectEdgeConfig {
-  /** Shrinks cutout edge inward by 0-5px to trim stray fringes */
+  /** Shrinks cutout edge inward by 0-5px (0.1px precision) to trim stray fringes */
   chokePx: number;
+  /** Tightens semi-transparent fuzzy mask halo (0-100) to eliminate lingering white fog without eating subject */
+  edgeTighten: number;
+  /** Pulls fringe RGB colors inward from interior pixels (0-100) to strip colored background spill */
+  decontaminate: number;
   /** Full-subject inward or outward edge stroke (applies to ENTIRE cutout image!) */
   strokeEnabled: boolean;
   strokeDirection: EdgeStrokeDirection;
@@ -234,7 +288,49 @@ export interface TextLayer {
   strokeColor: string;
   strokeWidth: number;
   rotation: number;
+  curve: number; // -100..100 curved arc text
   bold: boolean;
+  shadow: boolean;
+}
+
+export type BadgeIconId =
+  | 'star'
+  | 'crown'
+  | 'skull'
+  | 'shield'
+  | 'sword'
+  | 'spark'
+  | 'diamond'
+  | 'dot'
+  | 'heart'
+  | 'flame'
+  | 'moon'
+  | 'eye'
+  | 'bolt'
+  | 'bow'
+  | 'potion'
+  | 'cross'
+  | 'wing'
+  | 'custom';
+
+export type BadgePlateId = 'circle' | 'diamond' | 'shield' | 'none';
+
+export interface BadgeConfig {
+  enabled: boolean;
+  icon: BadgeIconId;
+  plate: BadgePlateId;
+  x: number; // -0.5..0.5
+  y: number; // -0.5..0.5
+  size: number; // 0.08..0.34 of minDim
+  rotation: number;
+  opacity: number;
+  iconColor: string;
+  /** Independent icon edge outline color (separate from backing plate rim color!) */
+  iconStrokeColor: string;
+  plateColor: string;
+  borderColor: string;
+  /** Icon outline thickness (0-10), ideal for bold legible edges when plate is 'none' */
+  iconStroke: number;
   shadow: boolean;
 }
 
@@ -253,7 +349,16 @@ export type CanvasToolMode =
   | 'cutout-erase'
   | 'cutout-restore'
   | 'popout-add'
-  | 'popout-remove';
+  | 'popout-remove'
+  | 'fx-glow'
+  | 'fx-sparkle'
+  | 'fx-dodge'
+  | 'fx-burn'
+  | 'fx-tint'
+  | 'fx-saturate'
+  | 'fx-smoke'
+  | 'fx-ember'
+  | 'fx-erase';
 
 export type PreviewBackdrop = 'checker' | 'dark' | 'light' | 'vtt-grid';
 
@@ -265,10 +370,12 @@ export interface TokenProjectConfig {
   shadow: ShadowConfig;
   background: BackgroundConfig;
   adjustments: ImageAdjustments;
+  particles: ParticleConfig;
   transform: ImageTransform;
   subjectEdge: SubjectEdgeConfig;
   popOut: PopOutConfig;
   textLayers: TextLayer[];
+  badge: BadgeConfig;
 }
 
 export interface SavedPreset {
@@ -280,8 +387,10 @@ export interface SavedPreset {
   brushEdge: BrushEdgeConfig;
   shadow: ShadowConfig;
   background: BackgroundConfig;
+  particles?: ParticleConfig;
   subjectEdge: SubjectEdgeConfig;
   popOut: PopOutConfig;
+  badge?: BadgeConfig;
 }
 
 export interface RecentToken {
@@ -292,6 +401,7 @@ export interface RecentToken {
   width: number;
   height: number;
   timestamp: number;
+  hasProjectSnapshot?: boolean;
 }
 
 export const DEFAULT_CANVAS: CanvasSizeConfig = {
@@ -322,7 +432,7 @@ export const DEFAULT_BORDER: BorderConfig = {
   opacity: 1,
   innerOffset: 0,
   customInnerFrac: 0.92,
-  outerShadow: false,
+  outerShadow: true,
   lightAngle: -135,
 };
 
@@ -344,19 +454,19 @@ export const DEFAULT_BRUSH_EDGE: BrushEdgeConfig = {
 };
 
 export const DEFAULT_SHADOW: ShadowConfig = {
-  preset: 'clean',
-  innerShadowOpacity: 0.56,
-  innerShadowBlur: 22,
-  innerShadowOffsetX: 3,
-  innerShadowOffsetY: 5,
-  innerShadowColor: '#05070c',
-  innerShadowOnSubject: 0.22,
+  preset: 'deep',
+  innerShadowOpacity: 0.84,
+  innerShadowBlur: 36,
+  innerShadowOffsetX: 6,
+  innerShadowOffsetY: 8,
+  innerShadowColor: '#090301',
+  innerShadowOnSubject: 0.44,
   subjectShadowEnabled: true,
-  subjectShadowOpacity: 0.58,
-  subjectShadowBlur: 18,
-  subjectShadowOffsetX: 5,
-  subjectShadowOffsetY: 9,
-  popOutRimShadow: 0.65,
+  subjectShadowOpacity: 0.65,
+  subjectShadowBlur: 22,
+  subjectShadowOffsetX: 8,
+  subjectShadowOffsetY: 12,
+  popOutRimShadow: 0.55,
   overlayType: 'none',
   overlayColor: '#c82a2a',
   overlayOpacity: 0.4,
@@ -365,6 +475,7 @@ export const DEFAULT_SHADOW: ShadowConfig = {
 export const DEFAULT_BACKGROUND: BackgroundConfig = {
   mode: 'texture',
   textureId: 'parchment',
+  textureVariant: 0,
   color: '#2b2429',
   gradientColor2: '#111016',
   gradientType: 'radial',
@@ -382,10 +493,34 @@ export const DEFAULT_ADJUSTMENTS: ImageAdjustments = {
   saturation: 0,
   hue: 0,
   warmth: 0,
+  tint: 0,
+  highlights: 0,
+  shadows: 0,
+  bloom: 0,
   clarity: 0,
+  sharpen: 0,
+  texture: 0,
+  deblur: 0,
   denoise: 0,
   sepia: 0,
   filterPreset: 'none',
+};
+
+export const DEFAULT_PARTICLES: ParticleConfig = {
+  style: 'none',
+  density: 45,
+  size: 1.0,
+  opacity: 0.85,
+  color: '#ffd68a',
+  seed: 108,
+  layer: 'inside',
+};
+
+export const DEFAULT_FX_BRUSH: FxBrushConfig = {
+  mode: 'fx-glow',
+  size: 14,
+  intensity: 0.72,
+  color: '#5ce1ff',
 };
 
 export const DEFAULT_TRANSFORM: ImageTransform = {
@@ -399,12 +534,31 @@ export const DEFAULT_TRANSFORM: ImageTransform = {
 
 export const DEFAULT_SUBJECT_EDGE: SubjectEdgeConfig = {
   chokePx: 0,
+  edgeTighten: 0,
+  decontaminate: 0,
   strokeEnabled: false,
   strokeDirection: 'inner',
   strokeColor: '#141216',
-  strokeWidth: 3,
+  strokeWidth: 1.5,
   strokeSoftness: 0.15,
   strokeOpacity: 1,
+};
+
+export const DEFAULT_BADGE: BadgeConfig = {
+  enabled: false,
+  icon: 'star',
+  plate: 'circle',
+  x: 0.34,
+  y: -0.34,
+  size: 0.16,
+  rotation: 0,
+  opacity: 1,
+  iconColor: '#f5d487',
+  iconStrokeColor: '#111116',
+  plateColor: '#1b1b22',
+  borderColor: '#cfa24e',
+  iconStroke: 2.5,
+  shadow: true,
 };
 
 export const DEFAULT_POPOUT: PopOutConfig = {

@@ -6,10 +6,10 @@ export interface MaskDimensions {
 }
 
 /**
- * Computes optimal working resolution for cutout masks (capped at 1024px longest edge for responsive brushing).
+ * Computes optimal working resolution for cutout masks (capped at 1280px longest edge for crisp edges & smooth brushing).
  */
 export function getMaskDimensions(imgWidth: number, imgHeight: number): MaskDimensions {
-  const maxDim = 1024;
+  const maxDim = 1280;
   if (imgWidth <= maxDim && imgHeight <= maxDim) {
     return { width: imgWidth, height: imgHeight };
   }
@@ -138,8 +138,9 @@ function featherMaskAlpha(
 }
 
 /**
- * AI One-Click Background Removal powered by @imgly/background-removal (runs 100% client-side via ONNX/WASM).
- * Extracts the resulting alpha channel into a new cutoutMaskCanvas so users can still refine with brushes!
+ * Fast, background-safe AI One-Click Background Removal powered by @imgly/background-removal.
+ * Uses isnet_fp16 (2x faster), pre-scales input to mask resolution (max 1024px), prefers GPU
+ * with automatic multi-threaded WASM Worker fallback, and streams smooth 0-100% progress.
  */
 export async function removeBackgroundAI(
   img: HTMLImageElement,
@@ -147,33 +148,92 @@ export async function removeBackgroundAI(
   maskHeight: number,
   onProgress?: (label: string, percent: number) => void
 ): Promise<HTMLCanvasElement> {
-  onProgress?.('正在載入 AI 去背引擎...', 5);
+  onProgress?.('準備圖片與啟動 AI 引擎...', 4);
 
-  // Convert image to a Blob so @imgly/background-removal handles data URLs, blob URLs, and CORS cleanly
+  // Pre-scale input cleanly to max 1024px (matches mask resolution -> up to 4x faster encoding & inference!)
+  const maxIn = 1024;
+  const scale = Math.min(1, maxIn / Math.max(img.naturalWidth, img.naturalHeight));
+  const inW = Math.max(1, Math.round(img.naturalWidth * scale));
+  const inH = Math.max(1, Math.round(img.naturalHeight * scale));
+
   const srcCanvas = document.createElement('canvas');
-  srcCanvas.width = img.naturalWidth;
-  srcCanvas.height = img.naturalHeight;
+  srcCanvas.width = inW;
+  srcCanvas.height = inH;
   const sctx = srcCanvas.getContext('2d')!;
-  sctx.drawImage(img, 0, 0);
+  sctx.imageSmoothingEnabled = true;
+  sctx.imageSmoothingQuality = 'high';
+  sctx.drawImage(img, 0, 0, inW, inH);
 
   const inputBlob = await new Promise<Blob>((resolve, reject) => {
-    srcCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error('無法轉換圖片資料'))), 'image/png');
+    srcCanvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('無法轉換圖片資料'))),
+      'image/png'
+    );
   });
 
+  onProgress?.('載入 AI 模型...', 10);
   const { removeBackground } = await import('@imgly/background-removal');
 
-  const resultBlob = await removeBackground(inputBlob, {
-    progress: (key: string, current: number, total: number) => {
-      const pct = total > 0 ? Math.round((current / total) * 100) : 50;
-      if (key.includes('fetch')) {
-        onProgress?.(`首次下載 AI 模型中 (${pct}%)...`, Math.min(75, Math.round(pct * 0.75)));
-      } else {
-        onProgress?.(`AI 正在精準辨識主體邊緣 (${pct}%)...`, 75 + Math.round(pct * 0.23));
+  let currentPct = 10;
+  let inferTick: number | null = null;
+  const startInferTicker = () => {
+    if (inferTick !== null) return;
+    inferTick = window.setInterval(() => {
+      if (currentPct < 94) {
+        currentPct = Math.min(94, currentPct + (currentPct < 80 ? 3 : 1));
+        onProgress?.('AI 精準辨識主體邊緣中...', currentPct);
       }
-    },
-  });
+    }, 350);
+  };
+  const stopInferTicker = () => {
+    if (inferTick !== null) {
+      window.clearInterval(inferTick);
+      inferTick = null;
+    }
+  };
 
-  onProgress?.('套用去背遮罩...', 98);
+  const runWithDevice = (device: 'gpu' | 'cpu') =>
+    removeBackground(inputBlob, {
+      model: 'isnet_fp16',
+      device,
+      proxyToWorker: true,
+      output: { format: 'image/png' },
+      progress: (key: string, current: number, total: number) => {
+        const ratio = total > 0 ? clamp(current / total, 0, 1) : 0.5;
+        if (key.includes('fetch')) {
+          const pct = Math.max(currentPct, Math.min(62, 10 + Math.round(ratio * 52)));
+          currentPct = pct;
+          onProgress?.('下載快取 AI 模型...', pct);
+        } else {
+          const pct = Math.max(currentPct, 64 + Math.round(ratio * 30));
+          currentPct = pct;
+          onProgress?.('AI 精準辨識主體邊緣中...', pct);
+          startInferTicker();
+        }
+      },
+    });
+
+  let resultBlob: Blob;
+  try {
+    // Prefer hardware WebGPU when available; fall back smoothly to multi-threaded WASM CPU Worker
+    const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+    if (hasWebGpu) {
+      try {
+        resultBlob = await runWithDevice('gpu');
+      } catch {
+        currentPct = Math.max(currentPct, 64);
+        onProgress?.('切換多執行緒引擎辨識中...', currentPct);
+        startInferTicker();
+        resultBlob = await runWithDevice('cpu');
+      }
+    } else {
+      resultBlob = await runWithDevice('cpu');
+    }
+  } finally {
+    stopInferTicker();
+  }
+
+  onProgress?.('套用去背遮罩...', 97);
 
   const resultUrl = URL.createObjectURL(resultBlob);
   try {
@@ -188,15 +248,16 @@ export async function removeBackgroundAI(
     maskCanvas.width = maskWidth;
     maskCanvas.height = maskHeight;
     const mctx = maskCanvas.getContext('2d')!;
+    mctx.imageSmoothingEnabled = true;
+    mctx.imageSmoothingQuality = 'high';
     mctx.drawImage(outImg, 0, 0, maskWidth, maskHeight);
 
-    // Convert any colored pixels into pure white preserving exact alpha channel
     mctx.globalCompositeOperation = 'source-in';
     mctx.fillStyle = '#ffffff';
     mctx.fillRect(0, 0, maskWidth, maskHeight);
     mctx.globalCompositeOperation = 'source-over';
 
-    onProgress?.('AI 去背完成！', 100);
+    onProgress?.('AI 去背完成', 100);
     return maskCanvas;
   } finally {
     URL.revokeObjectURL(resultUrl);

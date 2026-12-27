@@ -12,10 +12,12 @@ import {
   Download,
   Package,
   Upload,
+  Loader2,
 } from 'lucide-react';
 import {
   AspectPresetId,
   BackgroundConfig,
+  BadgeConfig,
   BorderConfig,
   BorderPresetId,
   BrushEdgeConfig,
@@ -24,11 +26,14 @@ import {
   CanvasToolMode,
   DEFAULT_ADJUSTMENTS,
   DEFAULT_BACKGROUND,
+  DEFAULT_BADGE,
   DEFAULT_BORDER,
   DEFAULT_BRUSH_EDGE,
   DEFAULT_CANVAS,
   DEFAULT_CANVAS_FRAME,
   DEFAULT_EXPORT,
+  DEFAULT_FX_BRUSH,
+  DEFAULT_PARTICLES,
   DEFAULT_POPOUT,
   DEFAULT_SHADOW,
   DEFAULT_SUBJECT_EDGE,
@@ -36,9 +41,11 @@ import {
   ExportConfig,
   ExportFormat,
   FilterPresetId,
+  FxBrushConfig,
   ImageAdjustments,
   ImageTransform,
   Language,
+  ParticleConfig,
   PopOutConfig,
   PreviewBackdrop,
   RecentToken,
@@ -68,6 +75,18 @@ import {
   removeBackgroundAutoLocal,
 } from './engine/cutout';
 import { aiUpscale2x, UpscaleQuality } from './engine/aiUpscale';
+import {
+  blobToCanvas,
+  blobToImage,
+  canvasToBlob,
+  clearAllProjectSnapshots,
+  deleteProjectSnapshot,
+  imageToBlob,
+  listProjectSummaries,
+  loadProjectSnapshot,
+  makeThumbnailDataUrl,
+  saveProjectSnapshot,
+} from './engine/projectStore';
 import { CanvasPanel } from './components/panels/CanvasPanel';
 import { BorderPanel } from './components/panels/BorderPanel';
 import { CutoutPopOutPanel } from './components/panels/CutoutPopOutPanel';
@@ -85,6 +104,10 @@ interface HistoryEntry {
   config: TokenProjectConfig;
   cutoutMask: HTMLCanvasElement | null;
   popOutMask: HTMLCanvasElement | null;
+  fxGlow: HTMLCanvasElement | null;
+  fxShade: HTMLCanvasElement | null;
+  fxTint: HTMLCanvasElement | null;
+  fxSat: HTMLCanvasElement | null;
 }
 
 const STORAGE_EXPORT_KEY = 'tabletop_studio_export_v4';
@@ -113,10 +136,12 @@ function createInitialConfig(): TokenProjectConfig {
     shadow: { ...DEFAULT_SHADOW },
     background: { ...DEFAULT_BACKGROUND },
     adjustments: { ...DEFAULT_ADJUSTMENTS },
+    particles: { ...DEFAULT_PARTICLES },
     transform: { ...DEFAULT_TRANSFORM },
     subjectEdge: { ...DEFAULT_SUBJECT_EDGE },
     popOut: { ...DEFAULT_POPOUT },
     textLayers: [],
+    badge: { ...DEFAULT_BADGE },
   };
 }
 
@@ -140,6 +165,7 @@ export default function App() {
 
   const [brushSize, setBrushSize] = useState(22);
   const [brushHardness, setBrushHardness] = useState(0.65);
+  const [fxBrush, setFxBrush] = useState<FxBrushConfig>({ ...DEFAULT_FX_BRUSH });
   const [wandTolerance, setWandTolerance] = useState(34);
   const [wandContiguous, setWandContiguous] = useState(true);
   const [showMaskOverlay, setShowMaskOverlay] = useState(false);
@@ -169,12 +195,19 @@ export default function App() {
   const [subjectImg, setSubjectImg] = useState<HTMLImageElement | null>(null);
   const [subjectVersion, setSubjectVersion] = useState(0);
   const [maskVersion, setMaskVersion] = useState(0);
+  const [fxVersion, setFxVersion] = useState(0);
+  const [hasFxStrokes, setHasFxStrokes] = useState(false);
   const [customBorderImg, setCustomBorderImg] = useState<HTMLImageElement | null>(null);
   const [customMaskImg, setCustomMaskImg] = useState<HTMLImageElement | null>(null);
   const [customBgImg, setCustomBgImg] = useState<HTMLImageElement | null>(null);
+  const [customBadgeImg, setCustomBadgeImg] = useState<HTMLImageElement | null>(null);
 
   const cutoutMaskRef = useRef<HTMLCanvasElement | null>(null);
   const popOutMaskRef = useRef<HTMLCanvasElement | null>(null);
+  const fxGlowRef = useRef<HTMLCanvasElement | null>(null);
+  const fxShadeRef = useRef<HTMLCanvasElement | null>(null);
+  const fxTintRef = useRef<HTMLCanvasElement | null>(null);
+  const fxSatRef = useRef<HTMLCanvasElement | null>(null);
   const [renderVersion, setRenderVersion] = useState(0);
 
   const historyRef = useRef<HistoryEntry[]>([]);
@@ -190,6 +223,13 @@ export default function App() {
   }, []);
 
   useEffect(() => onOfficialFramesLoaded(() => setRenderVersion((v) => v + 1)), []);
+
+  // Load persisted editable recent projects from IndexedDB on startup
+  useEffect(() => {
+    listProjectSummaries().then((items) => {
+      if (items.length > 0) setRecentTokens(items);
+    });
+  }, []);
 
   // CRITICAL FIX FOR CHINESE FONTS ON CANVAS:
   // Actively trigger document.fonts.load() with the exact Chinese characters & selected fontFamily
@@ -250,6 +290,10 @@ export default function App() {
         config: JSON.parse(JSON.stringify(nextConfig)),
         cutoutMask: cutoutMaskRef.current ? cloneCanvas(cutoutMaskRef.current) : null,
         popOutMask: popOutMaskRef.current ? cloneCanvas(popOutMaskRef.current) : null,
+        fxGlow: fxGlowRef.current ? cloneCanvas(fxGlowRef.current) : null,
+        fxShade: fxShadeRef.current ? cloneCanvas(fxShadeRef.current) : null,
+        fxTint: fxTintRef.current ? cloneCanvas(fxTintRef.current) : null,
+        fxSat: fxSatRef.current ? cloneCanvas(fxSatRef.current) : null,
       };
       const sliced = historyRef.current.slice(0, historyIndexRef.current + 1);
       sliced.push(entry);
@@ -273,7 +317,13 @@ export default function App() {
     setConfig(JSON.parse(JSON.stringify(entry.config)));
     cutoutMaskRef.current = entry.cutoutMask ? cloneCanvas(entry.cutoutMask) : null;
     popOutMaskRef.current = entry.popOutMask ? cloneCanvas(entry.popOutMask) : null;
+    fxGlowRef.current = entry.fxGlow ? cloneCanvas(entry.fxGlow) : null;
+    fxShadeRef.current = entry.fxShade ? cloneCanvas(entry.fxShade) : null;
+    fxTintRef.current = entry.fxTint ? cloneCanvas(entry.fxTint) : null;
+    fxSatRef.current = entry.fxSat ? cloneCanvas(entry.fxSat) : null;
+    setHasFxStrokes(!!entry.fxGlow || !!entry.fxShade || !!entry.fxTint || !!entry.fxSat);
     setMaskVersion((v) => v + 1);
+    setFxVersion((v) => v + 1);
     setRenderVersion((v) => v + 1);
     syncHistoryMeta();
   }, [syncHistoryMeta]);
@@ -285,7 +335,13 @@ export default function App() {
     setConfig(JSON.parse(JSON.stringify(entry.config)));
     cutoutMaskRef.current = entry.cutoutMask ? cloneCanvas(entry.cutoutMask) : null;
     popOutMaskRef.current = entry.popOutMask ? cloneCanvas(entry.popOutMask) : null;
+    fxGlowRef.current = entry.fxGlow ? cloneCanvas(entry.fxGlow) : null;
+    fxShadeRef.current = entry.fxShade ? cloneCanvas(entry.fxShade) : null;
+    fxTintRef.current = entry.fxTint ? cloneCanvas(entry.fxTint) : null;
+    fxSatRef.current = entry.fxSat ? cloneCanvas(entry.fxSat) : null;
+    setHasFxStrokes(!!entry.fxGlow || !!entry.fxShade || !!entry.fxTint || !!entry.fxSat);
     setMaskVersion((v) => v + 1);
+    setFxVersion((v) => v + 1);
     setRenderVersion((v) => v + 1);
     syncHistoryMeta();
   }, [syncHistoryMeta]);
@@ -309,10 +365,16 @@ export default function App() {
           const dims = getMaskDimensions(img.naturalWidth, img.naturalHeight);
           cutoutMaskRef.current = createFullMaskCanvas(dims.width, dims.height);
           popOutMaskRef.current = createEmptyMaskCanvas(512, 512);
+          fxGlowRef.current = null;
+          fxShadeRef.current = null;
+          fxTintRef.current = null;
+          fxSatRef.current = null;
+          setHasFxStrokes(false);
           setImageHasAlpha(detectImageHasTransparency(img));
           setSubjectImg(img);
           setSubjectVersion((v) => v + 1);
           setMaskVersion((v) => v + 1);
+          setFxVersion((v) => v + 1);
           setUpscaledCount(0);
           setUpscaleError(null);
           setAiError(null);
@@ -368,8 +430,10 @@ export default function App() {
         setToolMode('move');
       } else if (e.key === '[') {
         setBrushSize((s) => Math.max(3, s - 3));
+        setFxBrush((prev) => ({ ...prev, size: Math.max(3, prev.size - 2) }));
       } else if (e.key === ']') {
         setBrushSize((s) => Math.min(90, s + 3));
+        setFxBrush((prev) => ({ ...prev, size: Math.min(64, prev.size + 2) }));
       }
     };
 
@@ -410,6 +474,30 @@ export default function App() {
     setConfig((prev) => ({ ...prev, canvas: nextCanvas }));
   };
 
+  const handleMatchOriginalSize = () => {
+    if (!subjectImg) return;
+    const rawW = subjectImg.naturalWidth;
+    const rawH = subjectImg.naturalHeight;
+    const scale = Math.min(1, 4096 / Math.max(rawW, rawH));
+    const w = Math.max(64, Math.round(rawW * scale));
+    const h = Math.max(64, Math.round(rawH * scale));
+    const isSq = Math.abs(w - h) <= 2;
+    setConfig((prev) => {
+      const nextBorder =
+        !isSq && prev.border.preset !== 'none'
+          ? { ...prev.border, preset: 'none' as BorderPresetId }
+          : prev.border;
+      const next: TokenProjectConfig = {
+        ...prev,
+        canvas: { aspect: isSq ? '1:1' : 'custom', width: w, height: h },
+        border: nextBorder,
+        transform: { ...DEFAULT_TRANSFORM },
+      };
+      pushHistory(next);
+      return next;
+    });
+  };
+
   const updateCanvasFrame = (patch: Partial<CanvasFrameConfig>) => {
     setConfig((prev) => ({ ...prev, canvasFrame: { ...prev.canvasFrame, ...patch } }));
   };
@@ -434,18 +522,7 @@ export default function App() {
         thickness: 1.0,
         innerOffset: 0,
       };
-      let nextShadow = prev.shadow;
-      if (presetId === 'official-2014' && prev.shadow.preset === 'clean') {
-        nextShadow = { ...prev.shadow, ...SHADOW_PRESETS.deep };
-      } else if (
-        (presetId === 'official-2024' ||
-          presetId === 'minimal-circle' ||
-          presetId === 'minimal-square') &&
-        prev.shadow.preset === 'deep'
-      ) {
-        nextShadow = { ...prev.shadow, ...SHADOW_PRESETS.clean };
-      }
-      const next = { ...prev, border: nextBorder, shadow: nextShadow };
+      const next = { ...prev, border: nextBorder };
       pushHistory(next);
       return next;
     });
@@ -554,6 +631,50 @@ export default function App() {
   const updateAdjustments = (patch: Partial<ImageAdjustments>) => {
     setConfig((prev) => ({ ...prev, adjustments: { ...prev.adjustments, ...patch } }));
   };
+
+  const updateParticles = (patch: Partial<ParticleConfig>) => {
+    setConfig((prev) => ({ ...prev, particles: { ...prev.particles, ...patch } }));
+  };
+
+  const updateFxBrush = (patch: Partial<FxBrushConfig>) => {
+    setFxBrush((prev) => ({ ...prev, ...patch }));
+  };
+
+  const ensureFxCanvases = useCallback(() => {
+    const dims = subjectImg
+      ? getMaskDimensions(subjectImg.naturalWidth, subjectImg.naturalHeight)
+      : { width: 512, height: 512 };
+    if (!fxGlowRef.current) {
+      fxGlowRef.current = createEmptyMaskCanvas(dims.width, dims.height);
+    }
+    if (!fxShadeRef.current) {
+      fxShadeRef.current = createEmptyMaskCanvas(dims.width, dims.height);
+    }
+    if (!fxTintRef.current) {
+      fxTintRef.current = createEmptyMaskCanvas(dims.width, dims.height);
+    }
+    if (!fxSatRef.current) {
+      fxSatRef.current = createEmptyMaskCanvas(dims.width, dims.height);
+    }
+    return {
+      glow: fxGlowRef.current,
+      shade: fxShadeRef.current,
+      tint: fxTintRef.current,
+      sat: fxSatRef.current,
+    };
+  }, [subjectImg]);
+
+  const handleClearFxLayer = useCallback(() => {
+    fxGlowRef.current = null;
+    fxShadeRef.current = null;
+    fxTintRef.current = null;
+    fxSatRef.current = null;
+    setHasFxStrokes(false);
+    setFxVersion((v) => v + 1);
+    setRenderVersion((v) => v + 1);
+    pushHistory(config);
+    showToast(t.toasts.fxCleared);
+  }, [config, pushHistory, showToast, t.toasts.fxCleared]);
 
   const applyFilterPreset = (preset: FilterPresetId) => {
     setConfig((prev) => {
@@ -715,10 +836,13 @@ export default function App() {
   }, []);
 
   const handleBrushStrokeEnd = useCallback(
-    (changedCutout: boolean) => {
-      if (changedCutout) {
+    (kind: 'cutout' | 'popout' | 'fx') => {
+      if (kind === 'cutout') {
         setImageHasAlpha(true);
         setMaskVersion((v) => v + 1);
+      } else if (kind === 'fx') {
+        setHasFxStrokes(true);
+        setFxVersion((v) => v + 1);
       }
       setRenderVersion((v) => v + 1);
       pushHistory(config);
@@ -738,6 +862,7 @@ export default function App() {
       strokeColor: '#121014',
       strokeWidth: 5,
       rotation: 0,
+      curve: 0,
       bold: true,
       shadow: true,
     };
@@ -765,19 +890,53 @@ export default function App() {
     if (selectedTextId === id) setSelectedTextId(null);
   };
 
+  const updateBadge = (patch: Partial<BadgeConfig>) => {
+    setConfig((prev) => ({ ...prev, badge: { ...prev.badge, ...patch } }));
+  };
+
+  const handleUploadBadgeIcon = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const img = await loadImageElement(reader.result);
+      setCustomBadgeImg(img);
+      setConfig((prev) => ({
+        ...prev,
+        badge: { ...prev.badge, enabled: true, icon: 'custom' },
+      }));
+    };
+    reader.readAsDataURL(file);
+  };
+
   const assets: RenderAssets = useMemo(
     () => ({
       subjectImg,
       subjectVersion,
       maskVersion,
+      fxVersion,
       cutoutMaskCanvas: cutoutMaskRef.current,
       popOutMaskCanvas: popOutMaskRef.current,
+      fxGlowCanvas: fxGlowRef.current,
+      fxShadeCanvas: fxShadeRef.current,
+      fxTintCanvas: fxTintRef.current,
+      fxSatCanvas: fxSatRef.current,
       customBorderImg,
       customMaskImg,
       customBgImg,
+      customBadgeImg,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [subjectImg, subjectVersion, maskVersion, customBorderImg, customMaskImg, customBgImg, renderVersion]
+    [
+      subjectImg,
+      subjectVersion,
+      maskVersion,
+      fxVersion,
+      customBorderImg,
+      customMaskImg,
+      customBgImg,
+      customBadgeImg,
+      renderVersion,
+    ]
   );
 
   const handleDownload = async () => {
@@ -791,22 +950,170 @@ export default function App() {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
 
+      const snapshotId = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const now = Date.now();
+      const thumb = (await makeThumbnailDataUrl(blob)) || dataUrl;
+
       setRecentTokens((prev) => [
         {
-          id: `${Date.now()}`,
+          id: snapshotId,
           name: safeName,
-          dataUrl,
+          dataUrl: thumb,
           format: exportConfig.format,
           width: config.canvas.width,
           height: config.canvas.height,
-          timestamp: Date.now(),
+          timestamp: now,
+          hasProjectSnapshot: true,
         },
-        ...prev.slice(0, 8),
+        ...prev.slice(0, 17),
       ]);
+
+      // Persist full editable project snapshot to IndexedDB asynchronously
+      Promise.all([
+        imageToBlob(subjectImg),
+        canvasToBlob(cutoutMaskRef.current),
+        canvasToBlob(popOutMaskRef.current),
+        canvasToBlob(fxGlowRef.current),
+        canvasToBlob(fxShadeRef.current),
+        canvasToBlob(fxTintRef.current),
+        canvasToBlob(fxSatRef.current),
+        imageToBlob(customBorderImg),
+        imageToBlob(customMaskImg),
+        imageToBlob(customBgImg),
+        imageToBlob(customBadgeImg),
+      ])
+        .then(
+          ([
+            subjectBlob,
+            cutoutMaskBlob,
+            popOutMaskBlob,
+            fxGlowBlob,
+            fxShadeBlob,
+            fxTintBlob,
+            fxSatBlob,
+            customBorderBlob,
+            customMaskBlob,
+            customBgBlob,
+            customBadgeBlob,
+          ]) =>
+            saveProjectSnapshot({
+              id: snapshotId,
+              name: safeName,
+              format: exportConfig.format,
+              width: config.canvas.width,
+              height: config.canvas.height,
+              timestamp: now,
+              thumbnailDataUrl: thumb,
+              exportedBlob: blob,
+              config: JSON.parse(JSON.stringify(config)),
+              exportConfig: { ...exportConfig },
+              subjectBlob,
+              cutoutMaskBlob,
+              popOutMaskBlob,
+              fxGlowBlob,
+              fxShadeBlob,
+              fxTintBlob,
+              fxSatBlob,
+              customBorderBlob,
+              customMaskBlob,
+              customBgBlob,
+              customBadgeBlob,
+            })
+        )
+        .catch((err) => console.warn('Failed to persist project snapshot:', err));
+
       showToast(`${t.toasts.downloaded} ${safeName}.${extension}`);
     } catch (err) {
       console.error(err);
     }
+  };
+
+  const handleRestoreRecent = async (id: string) => {
+    const snap = await loadProjectSnapshot(id);
+    if (!snap) return;
+    try {
+      const [subj, cMask, pMask, fGlow, fShade, fTint, fSat, cBorder, cCustomMask, cBg, cBadge] =
+        await Promise.all([
+          blobToImage(snap.subjectBlob),
+          blobToCanvas(snap.cutoutMaskBlob),
+          blobToCanvas(snap.popOutMaskBlob),
+          blobToCanvas(snap.fxGlowBlob),
+          blobToCanvas(snap.fxShadeBlob),
+          blobToCanvas(snap.fxTintBlob ?? null),
+          blobToCanvas(snap.fxSatBlob ?? null),
+          blobToImage(snap.customBorderBlob),
+          blobToImage(snap.customMaskBlob),
+          blobToImage(snap.customBgBlob),
+          blobToImage(snap.customBadgeBlob ?? null),
+        ]);
+
+      cutoutMaskRef.current =
+        cMask ??
+        (subj
+          ? createFullMaskCanvas(
+              getMaskDimensions(subj.naturalWidth, subj.naturalHeight).width,
+              getMaskDimensions(subj.naturalWidth, subj.naturalHeight).height
+            )
+          : null);
+      popOutMaskRef.current = pMask ?? createEmptyMaskCanvas(512, 512);
+      fxGlowRef.current = fGlow;
+      fxShadeRef.current = fShade;
+      fxTintRef.current = fTint;
+      fxSatRef.current = fSat;
+      setHasFxStrokes(!!fGlow || !!fShade || !!fTint || !!fSat);
+      setSubjectImg(subj);
+      setImageHasAlpha(subj ? detectImageHasTransparency(subj) || !!cMask : false);
+      setCustomBorderImg(cBorder);
+      setCustomMaskImg(cCustomMask);
+      setCustomBgImg(cBg);
+      setCustomBadgeImg(cBadge);
+      setToolMode('move');
+
+      const mergedConfig: TokenProjectConfig = {
+        ...createInitialConfig(),
+        ...snap.config,
+        adjustments: { ...DEFAULT_ADJUSTMENTS, ...snap.config.adjustments },
+        particles: { ...DEFAULT_PARTICLES, ...(snap.config.particles ?? {}) },
+        canvasFrame: { ...DEFAULT_CANVAS_FRAME, ...snap.config.canvasFrame },
+        subjectEdge: { ...DEFAULT_SUBJECT_EDGE, ...snap.config.subjectEdge },
+        badge: { ...DEFAULT_BADGE, ...(snap.config.badge ?? {}) },
+      };
+      setConfig(mergedConfig);
+      if (snap.exportConfig) {
+        setExportConfig({ ...DEFAULT_EXPORT, ...snap.exportConfig });
+      }
+      setSubjectVersion((v) => v + 1);
+      setMaskVersion((v) => v + 1);
+      setFxVersion((v) => v + 1);
+      setRenderVersion((v) => v + 1);
+      pushHistory(mergedConfig);
+      showToast(`${t.toasts.restoredHistory}：${snap.name}`);
+    } catch (err) {
+      console.error('Failed to restore project snapshot:', err);
+    }
+  };
+
+  const handleRedownloadRecent = async (id: string) => {
+    const snap = await loadProjectSnapshot(id);
+    if (!snap?.exportedBlob) return;
+    const ext = snap.format === 'jpeg' ? 'jpg' : snap.format;
+    const url = URL.createObjectURL(snap.exportedBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${snap.name}.${ext}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`${t.toasts.downloaded} ${snap.name}.${ext}`);
+  };
+
+  const handleDeleteRecent = async (id: string) => {
+    await deleteProjectSnapshot(id);
+    setRecentTokens((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleClearRecent = async () => {
+    await clearAllProjectSnapshots();
+    setRecentTokens([]);
   };
 
   const handleCopyToClipboard = async (): Promise<boolean> => {
@@ -834,8 +1141,10 @@ export default function App() {
       brushEdge: { ...config.brushEdge },
       shadow: { ...config.shadow },
       background: { ...config.background },
+      particles: { ...config.particles },
       subjectEdge: { ...config.subjectEdge },
       popOut: { ...config.popOut },
+      badge: { ...config.badge },
     };
     setSavedPresets((prev) => [preset, ...prev]);
     showToast(t.toasts.savedPreset);
@@ -851,8 +1160,10 @@ export default function App() {
         brushEdge: { ...preset.brushEdge },
         shadow: { ...preset.shadow },
         background: { ...preset.background },
+        particles: preset.particles ? { ...preset.particles } : { ...DEFAULT_PARTICLES },
         subjectEdge: preset.subjectEdge ? { ...preset.subjectEdge } : { ...DEFAULT_SUBJECT_EDGE },
         popOut: { ...preset.popOut },
+        badge: preset.badge ? { ...DEFAULT_BADGE, ...preset.badge } : { ...DEFAULT_BADGE },
       };
       pushHistory(next);
       return next;
@@ -884,14 +1195,9 @@ export default function App() {
         }}
       />
 
-      {/* CLEAN MINIMAL HEADER */}
-      <header className="h-12 shrink-0 bg-[#16161a] border-b border-[#262630] px-3.5 flex items-center justify-between gap-3 z-30">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#d9453c]" />
-            <span className="text-sm font-semibold tracking-tight text-white">{t.appName}</span>
-          </div>
-
+      {/* CLEAN MINIMAL HEADER (No redundant app name text inside desktop window) */}
+      <header className="h-11 shrink-0 bg-[#16161a] border-b border-[#262630] px-3 flex items-center justify-between gap-3 z-30">
+        <div className="flex items-center gap-2.5">
           <div className="flex items-center bg-[#101014] p-0.5 rounded-md border border-[#282832] text-[11px]">
             <button
               type="button"
@@ -933,6 +1239,23 @@ export default function App() {
               <Redo2 className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {/* Global live AI task progress pill (visible across all tabs!) */}
+          {(aiProgress || upscaleProgress) && (
+            <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#211d16] border border-[#d99b38]/45 text-[11px] text-[#f5ca74]">
+              <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+              <span className="truncate max-w-[180px]">
+                {aiProgress
+                  ? aiProgress.label
+                  : upscaleProgress?.stage === 'load' || upscaleProgress?.stage === 'model'
+                  ? t.adjust.aiLoading
+                  : t.adjust.aiRunning}
+              </span>
+              <span className="font-mono font-semibold">
+                {aiProgress ? aiProgress.percent : upscaleProgress?.percent ?? 0}%
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -1007,9 +1330,13 @@ export default function App() {
             <CanvasPanel
               t={t}
               canvas={config.canvas}
+              subjectDims={
+                subjectImg ? { w: subjectImg.naturalWidth, h: subjectImg.naturalHeight } : null
+              }
               canvasFrame={config.canvasFrame}
               brushEdge={config.brushEdge}
               onChangeCanvas={updateCanvasSize}
+              onMatchOriginalSize={handleMatchOriginalSize}
               onChangeCanvasFrame={updateCanvasFrame}
               onChangeBrushEdge={updateBrushEdge}
               onSelectAspect={handleSelectAspect}
@@ -1096,10 +1423,18 @@ export default function App() {
               upscaleError={upscaleError}
               upscaledCount={upscaledCount}
               adjustments={config.adjustments}
+              particles={config.particles}
+              fxBrush={fxBrush}
+              toolMode={toolMode}
+              hasFxStrokes={hasFxStrokes}
               transform={config.transform}
               onAiUpscale={handleAiUpscale}
               onChangeAdjustments={updateAdjustments}
               onApplyFilter={applyFilterPreset}
+              onChangeParticles={updateParticles}
+              onChangeFxBrush={updateFxBrush}
+              onSetToolMode={setToolMode}
+              onClearFxLayer={handleClearFxLayer}
               onChangeTransform={updateTransform}
               onResetTransform={resetTransform}
             />
@@ -1111,10 +1446,14 @@ export default function App() {
               lang={lang}
               layers={config.textLayers}
               selectedId={selectedTextId}
+              badge={config.badge}
+              hasCustomBadgeIcon={!!customBadgeImg}
               onSelect={setSelectedTextId}
               onAdd={handleAddText}
               onUpdate={handleUpdateText}
               onRemove={handleRemoveText}
+              onChangeBadge={updateBadge}
+              onUploadBadgeIcon={handleUploadBadgeIcon}
             />
           )}
         </section>
@@ -1128,18 +1467,25 @@ export default function App() {
           toolMode={toolMode}
           brushSize={brushSize}
           brushHardness={brushHardness}
+          fxBrush={fxBrush}
           backdrop={backdrop}
           showMaskOverlay={showMaskOverlay}
           jpgOpaqueBg={exportConfig.format === 'jpeg' ? exportConfig.jpegBgColor : null}
           onSetBackdrop={setBackdrop}
           onSetToolMode={setToolMode}
+          onSetBrushSize={setBrushSize}
+          onChangeFxBrush={updateFxBrush}
           onChangeTransform={updateTransform}
           onResetTransform={resetTransform}
+          onSelectText={setSelectedTextId}
+          onUpdateText={handleUpdateText}
+          onChangeBadge={updateBadge}
           onCommitHistory={() => pushHistory(config)}
           onDropFile={handleLoadFile}
           onChooseFileClick={() => fileInputRef.current?.click()}
           onMagicWandClick={handleMagicWandClick}
           onEnsurePopOutMask={ensurePopOutMask}
+          onEnsureFxCanvases={ensureFxCanvases}
           onBrushStrokeEnd={handleBrushStrokeEnd}
         />
 
@@ -1157,14 +1503,24 @@ export default function App() {
             setSubjectImg(null);
             cutoutMaskRef.current = null;
             popOutMaskRef.current = null;
+            fxGlowRef.current = null;
+            fxShadeRef.current = null;
+            fxTintRef.current = null;
+            fxSatRef.current = null;
+            setHasFxStrokes(false);
             setImageHasAlpha(false);
             setUpscaledCount(0);
             setSubjectVersion((v) => v + 1);
+            setFxVersion((v) => v + 1);
             setRenderVersion((v) => v + 1);
           }}
           onSavePreset={handleSavePreset}
           onLoadPreset={handleLoadPreset}
           onDeletePreset={(id) => setSavedPresets((prev) => prev.filter((p) => p.id !== id))}
+          onRestoreRecent={handleRestoreRecent}
+          onRedownloadRecent={handleRedownloadRecent}
+          onDeleteRecent={handleDeleteRecent}
+          onClearRecent={handleClearRecent}
         />
       </div>
 
@@ -1172,10 +1528,12 @@ export default function App() {
         t={t}
         isOpen={batchOpen}
         config={config}
+        currentAssets={assets}
         exportConfig={exportConfig}
         customBorderImg={customBorderImg}
         customMaskImg={customMaskImg}
         customBgImg={customBgImg}
+        customBadgeImg={customBadgeImg}
         onClose={() => setBatchOpen(false)}
       />
 

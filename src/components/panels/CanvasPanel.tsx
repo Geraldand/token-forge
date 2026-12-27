@@ -1,5 +1,5 @@
 import React from 'react';
-import { Dices, Minus, Plus } from 'lucide-react';
+import { Dices, Maximize2, Minus, Plus } from 'lucide-react';
 import {
   AspectPresetId,
   BrushEdgeConfig,
@@ -15,25 +15,27 @@ import { SectionHeader, SliderControl } from '../SliderControl';
 interface CanvasPanelProps {
   t: Translations;
   canvas: CanvasSizeConfig;
+  subjectDims: { w: number; h: number } | null;
   canvasFrame: CanvasFrameConfig;
   brushEdge: BrushEdgeConfig;
   onChangeCanvas: (next: CanvasSizeConfig) => void;
+  onMatchOriginalSize: () => void;
   onChangeCanvasFrame: (patch: Partial<CanvasFrameConfig>) => void;
   onChangeBrushEdge: (patch: Partial<BrushEdgeConfig>) => void;
   onSelectAspect: (aspect: AspectPresetId) => void;
 }
 
 const ASPECT_PRESETS: AspectPresetId[] = ['1:1', '16:9', '3:4', '4:3', '21:9', 'custom'];
-const SQUARE_SIZES = [256, 400, 512, 1024];
+const SQUARE_SIZES = [256, 512, 1024, 2048];
 const FRAME_STYLES: CanvasFrameStyle[] = [
   'none',
   'thin-line',
   'polaroid-dossier',
   'walnut-wood',
-  'gilded-baroque',
   'brushed-aluminum',
-  'stone-relief',
-  'stitched-leather',
+  'museum-mat',
+  'folio-plate',
+  'brass-case',
 ];
 const EDGE_SIDES: BrushEdgeSides[] = [
   'none',
@@ -52,7 +54,7 @@ const DimensionStepper: React.FC<{
   value: number;
   onChange: (v: number) => void;
 }> = ({ label, value, onChange }) => {
-  const step = (delta: number) => onChange(Math.max(64, Math.min(2560, value + delta)));
+  const step = (delta: number) => onChange(Math.max(64, Math.min(4096, value + delta)));
   return (
     <div className="space-y-1">
       <span className="text-[11px] text-[#9595a3] block">{label} (px)</span>
@@ -67,11 +69,11 @@ const DimensionStepper: React.FC<{
         <input
           type="number"
           min={64}
-          max={2560}
+          max={4096}
           value={value}
           onChange={(e) => {
             const parsed = parseInt(e.target.value, 10);
-            if (!Number.isNaN(parsed)) onChange(Math.max(64, Math.min(2560, parsed)));
+            if (!Number.isNaN(parsed)) onChange(Math.max(64, Math.min(4096, parsed)));
           }}
           className="w-full min-w-0 bg-transparent text-center text-xs font-mono text-white outline-none py-1.5"
         />
@@ -90,9 +92,11 @@ const DimensionStepper: React.FC<{
 export const CanvasPanel: React.FC<CanvasPanelProps> = ({
   t,
   canvas,
+  subjectDims,
   canvasFrame,
   brushEdge,
   onChangeCanvas,
+  onMatchOriginalSize,
   onChangeCanvasFrame,
   onChangeBrushEdge,
   onSelectAspect,
@@ -122,7 +126,22 @@ export const CanvasPanel: React.FC<CanvasPanelProps> = ({
 
       {/* Output Dimensions */}
       <div className="bg-[#1b1b21] p-3 rounded-lg border border-[#2a2a33] space-y-2.5">
-        <SectionHeader title={t.canvas.sizeTitle} />
+        <SectionHeader
+          title={t.canvas.sizeTitle}
+          action={
+            subjectDims && (
+              <button
+                type="button"
+                title={`${subjectDims.w}×${subjectDims.h}`}
+                onClick={onMatchOriginalSize}
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#24242e] hover:bg-[#30303e] border border-[#343444] text-[10px] text-[#f0c068] cursor-pointer transition-colors"
+              >
+                <Maximize2 className="w-2.5 h-2.5" />
+                {t.canvas.matchImage}
+              </button>
+            )
+          }
+        />
 
         {canvas.aspect === '1:1' && (
           <div className="grid grid-cols-4 gap-1">
@@ -185,14 +204,14 @@ export const CanvasPanel: React.FC<CanvasPanelProps> = ({
                     ? { color: '#ebe5d8', accentColor: '#c9a45c', thickness: 0.055 }
                     : st === 'walnut-wood'
                     ? { color: '#6b4226', accentColor: '#d9b56a', thickness: 0.052 }
-                    : st === 'gilded-baroque'
-                    ? { color: '#c49638', accentColor: '#e8e0cf', thickness: 0.062 }
                     : st === 'brushed-aluminum'
                     ? { color: '#454a54', accentColor: '#ece8df', thickness: 0.044 }
-                    : st === 'stone-relief'
-                    ? { color: '#82868e', accentColor: '#b5b8be', thickness: 0.058 }
-                    : st === 'stitched-leather'
-                    ? { color: '#593320', accentColor: '#d9b366', thickness: 0.056 }
+                    : st === 'museum-mat'
+                    ? { color: '#232025', accentColor: '#efe9dd', thickness: 0.068 }
+                    : st === 'folio-plate'
+                    ? { color: '#1b1a20', accentColor: '#d2a657', thickness: 0.058 }
+                    : st === 'brass-case'
+                    ? { color: '#201e26', accentColor: '#cfa24e', thickness: 0.052 }
                     : { color: '#ebe8e0', accentColor: '#d4a652', thickness: 0.035 };
                 onChangeCanvasFrame({ style: st, ...defaults });
               }}

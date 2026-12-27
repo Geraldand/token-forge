@@ -9,16 +9,41 @@ import {
   Eraser,
   Paintbrush,
   Hand,
+  WandSparkles,
+  Eye,
 } from 'lucide-react';
 import {
+  BadgeConfig,
   CanvasToolMode,
+  FxBrushConfig,
+  FxBrushMode,
   ImageTransform,
   PreviewBackdrop,
+  TextLayer,
   TokenProjectConfig,
 } from '../types';
 import { Translations } from '../i18n';
 import { getSubjectDrawBox, renderToken, RenderAssets } from '../engine/compositor';
 import { paintMaskStrokeFast } from '../engine/cutout';
+import { FxCanvasBundle, paintFxStroke } from '../engine/fxBrush';
+
+const isFxTool = (m: CanvasToolMode): m is FxBrushMode =>
+  m === 'fx-glow' ||
+  m === 'fx-sparkle' ||
+  m === 'fx-dodge' ||
+  m === 'fx-burn' ||
+  m === 'fx-tint' ||
+  m === 'fx-saturate' ||
+  m === 'fx-smoke' ||
+  m === 'fx-ember' ||
+  m === 'fx-erase';
+
+const isAnyBrushTool = (m: CanvasToolMode): boolean =>
+  m === 'cutout-erase' ||
+  m === 'cutout-restore' ||
+  m === 'popout-add' ||
+  m === 'popout-remove' ||
+  isFxTool(m);
 
 interface WorkspaceCanvasProps {
   t: Translations;
@@ -29,19 +54,26 @@ interface WorkspaceCanvasProps {
   toolMode: CanvasToolMode;
   brushSize: number;
   brushHardness: number;
+  fxBrush: FxBrushConfig;
   backdrop: PreviewBackdrop;
   showMaskOverlay: boolean;
   jpgOpaqueBg: string | null;
   onSetBackdrop: (b: PreviewBackdrop) => void;
   onSetToolMode: (m: CanvasToolMode) => void;
+  onSetBrushSize: (v: number) => void;
+  onChangeFxBrush: (patch: Partial<FxBrushConfig>) => void;
   onChangeTransform: (patch: Partial<ImageTransform>) => void;
   onResetTransform: () => void;
+  onSelectText: (id: string | null) => void;
+  onUpdateText: (id: string, patch: Partial<TextLayer>) => void;
+  onChangeBadge: (patch: Partial<BadgeConfig>) => void;
   onCommitHistory: () => void;
   onDropFile: (file: File) => void;
   onChooseFileClick: () => void;
   onMagicWandClick: (maskX: number, maskY: number) => void;
   onEnsurePopOutMask: () => HTMLCanvasElement;
-  onBrushStrokeEnd: (changedCutout: boolean) => void;
+  onEnsureFxCanvases: () => FxCanvasBundle;
+  onBrushStrokeEnd: (kind: 'cutout' | 'popout' | 'fx') => void;
 }
 
 export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
@@ -53,47 +85,87 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   toolMode,
   brushSize,
   brushHardness,
+  fxBrush,
   backdrop,
   showMaskOverlay,
   jpgOpaqueBg,
   onSetBackdrop,
   onSetToolMode,
+  onSetBrushSize,
+  onChangeFxBrush,
   onChangeTransform,
   onResetTransform,
+  onSelectText,
+  onUpdateText,
+  onChangeBadge,
   onCommitHistory,
   onDropFile,
   onChooseFileClick,
   onMagicWandClick,
   onEnsurePopOutMask,
+  onEnsureFxCanvases,
   onBrushStrokeEnd,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const zoomWrapRef = useRef<HTMLDivElement>(null);
+  const zoomLabelRef = useRef<HTMLButtonElement>(null);
   const cursorElRef = useRef<HTMLDivElement>(null);
+  const cachedRectsRef = useRef<{ canvas: DOMRect | null; stage: DOMRect | null }>({
+    canvas: null,
+    stage: null,
+  });
+  const viewZoomCommitTimerRef = useRef<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
   const [viewZoom, setViewZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [spaceDown, setSpaceDown] = useState(false);
+  const [comparingOriginal, setComparingOriginal] = useState(false);
 
-  // Keep latest props in refs so imperative rAF brush loop needs ZERO React re-renders!
+  // Live imperative refs so moving image, wheel-scaling, panning, brushing, and dragging text/badge
+  // run at pure 60fps with ZERO React re-renders during drag!
   const configRef = useRef(config);
   const assetsRef = useRef(assets);
   const toolModeRef = useRef(toolMode);
+  const fxBrushRef = useRef(fxBrush);
+  const brushSizeRef = useRef(brushSize);
+  const brushHardnessRef = useRef(brushHardness);
   const showMaskRef = useRef(showMaskOverlay);
   const jpgBgRef = useRef(jpgOpaqueBg);
+  const compareRef = useRef(comparingOriginal);
+  const viewZoomRef = useRef(viewZoom);
+  const panRef = useRef(pan);
+
   configRef.current = config;
   assetsRef.current = assets;
   toolModeRef.current = toolMode;
+  fxBrushRef.current = fxBrush;
+  brushSizeRef.current = brushSize;
+  brushHardnessRef.current = brushHardness;
   showMaskRef.current = showMaskOverlay;
   jpgBgRef.current = jpgOpaqueBg;
+  compareRef.current = comparingOriginal;
+  viewZoomRef.current = viewZoom;
+  panRef.current = pan;
+
+  // Live override config while imperatively dragging image/text/badge or wheel-scaling
+  const liveOverrideRef = useRef<TokenProjectConfig | null>(null);
+  const wheelCommitTimerRef = useRef<number | null>(null);
+  const liveBrushSeqRef = useRef(0);
 
   const { renderW, renderH } = useMemo(() => {
     const cw = Math.max(64, config.canvas.width);
     const ch = Math.max(64, config.canvas.height);
-    if (cw === ch) return { renderW: 512, renderH: 512 };
-    const maxStageDim = 720;
-    const ratio = Math.min(1, maxStageDim / Math.max(cw, ch));
+    // Crisp HiDPI preview stage (768–1024px) so high-res artwork stays razor-sharp without hurting 60fps caching!
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const maxStageDim = Math.min(1024, Math.max(768, Math.round(680 * dpr)));
+    if (cw === ch) {
+      const sq = Math.min(1024, Math.max(maxStageDim, Math.min(cw, 1024)));
+      return { renderW: sq, renderH: sq };
+    }
+    const targetLong = Math.min(1024, Math.max(maxStageDim, Math.min(Math.max(cw, ch), 1024)));
+    const ratio = targetLong / Math.max(cw, ch);
     return {
       renderW: Math.max(128, Math.round(cw * ratio)),
       renderH: Math.max(128, Math.round(ch * ratio)),
@@ -125,18 +197,26 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     };
   }, []);
 
-  // Imperative rAF draw scheduler (shared by both React prop updates AND zero-lag brush strokes!)
+  const hideCursor = () => {
+    if (cursorElRef.current) cursorElRef.current.style.opacity = '0';
+  };
+
+  // Imperative rAF draw scheduler
   const rafRef = useRef<number | null>(null);
   const drawNow = useCallback(
     (proxy: boolean) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const mode = toolModeRef.current;
-      renderToken(canvas, renderW, renderH, configRef.current, assetsRef.current, {
+      const activeCfg = liveOverrideRef.current ?? configRef.current;
+      renderToken(canvas, renderW, renderH, activeCfg, assetsRef.current, {
         opaqueBgColor: jpgBgRef.current,
         showPopOutGuide: mode === 'popout-add' || mode === 'popout-remove',
         showCutoutOverlay: showMaskRef.current,
         interactiveProxy: proxy,
+        liveBrushDirty: modeRef.current === 'brush',
+        liveBrushSeq: liveBrushSeqRef.current,
+        compareOriginal: compareRef.current,
       });
     },
     [renderW, renderH]
@@ -154,6 +234,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   );
 
   useEffect(() => {
+    // Clear live override once React catches up with new config props (unless actively dragging)
+    if (modeRef.current === 'none' && !wheelCommitTimerRef.current) {
+      liveOverrideRef.current = null;
+    }
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -178,19 +262,27 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     showMaskOverlay,
     jpgOpaqueBg,
     interactiveProxy,
+    comparingOriginal,
     drawNow,
   ]);
 
   // Pointer interaction state
-  const modeRef = useRef<'none' | 'pan-view' | 'move-img' | 'brush'>('none');
-  const panStartRef = useRef({ cx: 0, cy: 0, px: 0, py: 0 });
+  const modeRef = useRef<'none' | 'pan-view' | 'move-img' | 'drag-text' | 'drag-badge' | 'brush'>(
+    'none'
+  );
+  const panStartRef = useRef({ cx: 0, cy: 0, px: 0, py: 0, curX: 0, curY: 0 });
   const imgDragRef = useRef({ cx: 0, cy: 0, tx: 0, ty: 0, rectW: 1, rectH: 1 });
+  const textDragRef = useRef({ id: '', cx: 0, cy: 0, lx: 0, ly: 0, rectW: 1, rectH: 1 });
+  const badgeDragRef = useRef({ cx: 0, cy: 0, bx: 0, by: 0, rectW: 1, rectH: 1 });
   const lastBrushRef = useRef<{ x: number; y: number } | null>(null);
-  const brushedCutoutRef = useRef(false);
+  const brushKindRef = useRef<'cutout' | 'popout' | 'fx'>('cutout');
 
-  const getCanvasPoint = (e: React.PointerEvent) => {
+  const getCanvasPoint = (e: React.PointerEvent, useCachedRect = false) => {
     const canvas = canvasRef.current!;
-    const rect = canvas.getBoundingClientRect();
+    const rect =
+      useCachedRect && cachedRectsRef.current.canvas
+        ? cachedRectsRef.current.canvas
+        : canvas.getBoundingClientRect();
     return {
       x: ((e.clientX - rect.left) / rect.width) * renderW,
       y: ((e.clientY - rect.top) / rect.height) * renderH,
@@ -198,33 +290,83 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     };
   };
 
-  const canvasToMaskPoint = (cx: number, cy: number): { x: number; y: number } | null => {
-    const { subjectImg, cutoutMaskCanvas } = assetsRef.current;
-    if (!subjectImg || !cutoutMaskCanvas) return null;
+  const canvasToSubjectSpacePoint = (
+    cx: number,
+    cy: number,
+    targetW: number,
+    targetH: number
+  ): { x: number; y: number } | null => {
+    const { subjectImg } = assetsRef.current;
+    if (!subjectImg) return null;
+    const activeCfg = liveOverrideRef.current ?? configRef.current;
 
     const { centerX, centerY, drawW, drawH } = getSubjectDrawBox(
       subjectImg.naturalWidth,
       subjectImg.naturalHeight,
       renderW,
       renderH,
-      configRef.current.transform
+      activeCfg.transform
     );
 
     const dx = cx - centerX;
     const dy = cy - centerY;
-    const rad = (-configRef.current.transform.rotation * Math.PI) / 180;
+    const rad = (-activeCfg.transform.rotation * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
     let lx = dx * cos - dy * sin;
     let ly = dx * sin + dy * cos;
 
-    if (configRef.current.transform.flipH) lx = -lx;
-    if (configRef.current.transform.flipV) ly = -ly;
+    if (activeCfg.transform.flipH) lx = -lx;
+    if (activeCfg.transform.flipV) ly = -ly;
 
     return {
-      x: ((lx + drawW / 2) / drawW) * cutoutMaskCanvas.width,
-      y: ((ly + drawH / 2) / drawH) * cutoutMaskCanvas.height,
+      x: ((lx + drawW / 2) / drawW) * targetW,
+      y: ((ly + drawH / 2) / drawH) * targetH,
     };
+  };
+
+  const canvasToMaskPoint = (cx: number, cy: number): { x: number; y: number } | null => {
+    const { cutoutMaskCanvas } = assetsRef.current;
+    if (!cutoutMaskCanvas) return null;
+    return canvasToSubjectSpacePoint(cx, cy, cutoutMaskCanvas.width, cutoutMaskCanvas.height);
+  };
+
+  // Hit-test badge or text layers in move mode so user can drag them directly on the canvas!
+  const hitTestOverlay = (
+    ptX: number,
+    ptY: number
+  ): { kind: 'badge' } | { kind: 'text'; id: string; x: number; y: number } | null => {
+    const cfg = configRef.current;
+    const minDim = Math.min(renderW, renderH);
+    const scaleFactor = minDim / 512;
+
+    // 1. Check Corner Badge first (usually small & on top)
+    if (cfg.badge?.enabled && cfg.badge.opacity > 0.01) {
+      const bx = renderW * 0.5 + cfg.badge.x * renderW;
+      const by = renderH * 0.5 + cfg.badge.y * renderH;
+      const hitR = Math.max(18, minDim * cfg.badge.size * 0.58);
+      if (Math.hypot(ptX - bx, ptY - by) <= hitR) {
+        return { kind: 'badge' };
+      }
+    }
+
+    // 2. Check Text Layers (topmost first)
+    for (let i = cfg.textLayers.length - 1; i >= 0; i--) {
+      const layer = cfg.textLayers[i];
+      if (!layer.text.trim()) continue;
+      const tx = renderW * 0.5 + layer.x * renderW;
+      const ty = renderH * 0.5 + layer.y * renderH;
+      const lines = layer.text.split('\n');
+      const maxChars = Math.max(...lines.map((l) => l.length), 1);
+      const fontPx = Math.max(14, layer.fontSize * scaleFactor);
+      const hitW = Math.max(fontPx * 1.4, maxChars * fontPx * 0.65);
+      const hitH = Math.max(fontPx * 1.15, lines.length * fontPx * 1.25);
+      if (Math.abs(ptX - tx) <= hitW * 0.55 && Math.abs(ptY - ty) <= hitH * 0.58) {
+        return { kind: 'text', id: layer.id, x: layer.x, y: layer.y };
+      }
+    }
+
+    return null;
   };
 
   // Direct zero-React-overhead brush stroke painter
@@ -232,9 +374,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     fromX: number,
     fromY: number,
     toX: number,
-    toY: number
+    toY: number,
+    isFirstPoint = false
   ) => {
     const mode = toolModeRef.current;
+    const stageScale = Math.min(renderW, renderH) / 512;
+    const bSize = brushSizeRef.current * stageScale;
+    const bHard = brushHardnessRef.current;
+
     if (mode === 'cutout-erase' || mode === 'cutout-restore') {
       const mask = assetsRef.current.cutoutMaskCanvas;
       const subj = assetsRef.current.subjectImg;
@@ -246,7 +393,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         renderH,
         configRef.current.transform
       );
-      const radiusMask = Math.max(1.5, brushSize * (mask.width / Math.max(1, drawW)));
+      const radiusMask = Math.max(1.5, bSize * (mask.width / Math.max(1, drawW)));
       paintMaskStrokeFast(
         mask,
         fromX,
@@ -254,10 +401,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         toX,
         toY,
         radiusMask,
-        brushHardness,
+        bHard,
         mode === 'cutout-erase' ? 'erase' : 'restore'
       );
-      brushedCutoutRef.current = true;
+      brushKindRef.current = 'cutout';
+      liveBrushSeqRef.current++;
       scheduleDraw(true);
     } else if (mode === 'popout-add' || mode === 'popout-remove') {
       const popMask = assetsRef.current.popOutMaskCanvas ?? onEnsurePopOutMask();
@@ -269,11 +417,47 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         fromY * sy,
         toX * sx,
         toY * sy,
-        Math.max(1.5, brushSize * sx),
-        brushHardness,
+        Math.max(1.5, bSize * sx),
+        bHard,
         mode === 'popout-add' ? 'restore' : 'erase'
       );
-      brushedCutoutRef.current = false;
+      brushKindRef.current = 'popout';
+      liveBrushSeqRef.current++;
+      scheduleDraw(true);
+    } else if (isFxTool(mode)) {
+      const subj = assetsRef.current.subjectImg;
+      if (!subj) return;
+      const fxCanvases = onEnsureFxCanvases();
+      assetsRef.current = {
+        ...assetsRef.current,
+        fxGlowCanvas: fxCanvases.glow,
+        fxShadeCanvas: fxCanvases.shade,
+        fxTintCanvas: fxCanvases.tint,
+        fxSatCanvas: fxCanvases.sat,
+      };
+      const { drawW } = getSubjectDrawBox(
+        subj.naturalWidth,
+        subj.naturalHeight,
+        renderW,
+        renderH,
+        configRef.current.transform
+      );
+      const fx = fxBrushRef.current;
+      const radiusFx = Math.max(2, fx.size * stageScale * (fxCanvases.glow.width / Math.max(1, drawW)));
+      paintFxStroke(
+        fxCanvases,
+        fromX,
+        fromY,
+        toX,
+        toY,
+        radiusFx,
+        mode,
+        fx.color,
+        fx.intensity,
+        isFirstPoint
+      );
+      brushKindRef.current = 'fx';
+      liveBrushSeqRef.current++;
       scheduleDraw(true);
     }
   };
@@ -285,18 +469,32 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     const canvas = canvasRef.current;
     if (!el || !stage || !canvas) return;
     const mode = toolModeRef.current;
-    const isBrushMode =
-      mode === 'cutout-erase' ||
-      mode === 'cutout-restore' ||
-      mode === 'popout-add' ||
-      mode === 'popout-remove';
-    if (!isBrushMode || spaceDown) {
+    const fxMode = isFxTool(mode);
+    if (!isAnyBrushTool(mode) || spaceDown) {
       el.style.opacity = '0';
       return;
     }
-    const sRect = stage.getBoundingClientRect();
-    const cRect = canvas.getBoundingClientRect();
-    const r = Math.max(3, (brushSize / renderW) * cRect.width);
+    const cRect =
+      modeRef.current !== 'none' && cachedRectsRef.current.canvas
+        ? cachedRectsRef.current.canvas
+        : canvas.getBoundingClientRect();
+    // Hide cursor ring cleanly if pointer is outside the actual artwork canvas area
+    if (
+      clientX < cRect.left - 8 ||
+      clientX > cRect.right + 8 ||
+      clientY < cRect.top - 8 ||
+      clientY > cRect.bottom + 8
+    ) {
+      el.style.opacity = '0';
+      return;
+    }
+    const sRect =
+      modeRef.current !== 'none' && cachedRectsRef.current.stage
+        ? cachedRectsRef.current.stage
+        : stage.getBoundingClientRect();
+    const activeRadius = fxMode ? fxBrushRef.current.size : brushSizeRef.current;
+    const stageScale = Math.min(renderW, renderH) / 512;
+    const r = Math.max(3, ((activeRadius * stageScale) / renderW) * cRect.width);
     const x = clientX - sRect.left - r;
     const y = clientY - sRect.top - r;
     el.style.opacity = '1';
@@ -304,10 +502,22 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     el.style.height = `${r * 2}px`;
     el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     el.style.borderColor =
-      mode === 'cutout-erase' || mode === 'popout-remove'
+      mode === 'cutout-erase' || mode === 'popout-remove' || mode === 'fx-erase'
         ? '#f87171'
         : mode === 'popout-add'
         ? '#38bdf8'
+        : mode === 'fx-glow' ||
+          mode === 'fx-sparkle' ||
+          mode === 'fx-tint' ||
+          mode === 'fx-smoke' ||
+          mode === 'fx-ember'
+        ? fxBrushRef.current.color
+        : mode === 'fx-dodge'
+        ? '#fff3d1'
+        : mode === 'fx-saturate'
+        ? '#fb7185'
+        : mode === 'fx-burn'
+        ? '#a78bfa'
         : '#4ade80';
   };
 
@@ -316,26 +526,85 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
       modeRef.current = 'pan-view';
-      panStartRef.current = { cx: e.clientX, cy: e.clientY, px: pan.x, py: pan.y };
+      panStartRef.current = {
+        cx: e.clientX,
+        cy: e.clientY,
+        px: panRef.current.x,
+        py: panRef.current.y,
+        curX: panRef.current.x,
+        curY: panRef.current.y,
+      };
       return;
     }
 
-    if (e.button !== 0 || !assetsRef.current.subjectImg || !canvasRef.current) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const pt = getCanvasPoint(e);
+    if (e.button !== 0 || !canvasRef.current) return;
+    const pt = getCanvasPoint(e, false);
+    // Snapshot DOM rects once on pointerdown -> ZERO layout reflow during drag or 1000Hz brushing!
+    cachedRectsRef.current = {
+      canvas: pt.rect,
+      stage: stageRef.current ? stageRef.current.getBoundingClientRect() : null,
+    };
 
     if (toolMode === 'move') {
+      // Allow dragging Badge or Text directly on canvas (even without subject image!)
+      const hit = hitTestOverlay(pt.x, pt.y);
+      if (hit?.kind === 'badge') {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        modeRef.current = 'drag-badge';
+        badgeDragRef.current = {
+          cx: e.clientX,
+          cy: e.clientY,
+          bx: configRef.current.badge.x,
+          by: configRef.current.badge.y,
+          rectW: pt.rect.width,
+          rectH: pt.rect.height,
+        };
+        liveOverrideRef.current = {
+          ...configRef.current,
+          badge: { ...configRef.current.badge },
+        };
+        return;
+      }
+      if (hit?.kind === 'text') {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        onSelectText(hit.id);
+        modeRef.current = 'drag-text';
+        textDragRef.current = {
+          id: hit.id,
+          cx: e.clientX,
+          cy: e.clientY,
+          lx: hit.x,
+          ly: hit.y,
+          rectW: pt.rect.width,
+          rectH: pt.rect.height,
+        };
+        liveOverrideRef.current = {
+          ...configRef.current,
+          textLayers: configRef.current.textLayers.map((l) => ({ ...l })),
+        };
+        return;
+      }
+
+      if (!assetsRef.current.subjectImg) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
       modeRef.current = 'move-img';
       imgDragRef.current = {
         cx: e.clientX,
         cy: e.clientY,
-        tx: config.transform.x,
-        ty: config.transform.y,
+        tx: configRef.current.transform.x,
+        ty: configRef.current.transform.y,
         rectW: pt.rect.width,
         rectH: pt.rect.height,
       };
+      liveOverrideRef.current = {
+        ...configRef.current,
+        transform: { ...configRef.current.transform },
+      };
       return;
     }
+
+    if (!assetsRef.current.subjectImg) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
 
     if (toolMode === 'wand') {
       const mpt = canvasToMaskPoint(pt.x, pt.y);
@@ -348,14 +617,24 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       if (!mpt) return;
       modeRef.current = 'brush';
       lastBrushRef.current = mpt;
-      applyBrushImperative(mpt.x, mpt.y, mpt.x, mpt.y);
+      applyBrushImperative(mpt.x, mpt.y, mpt.x, mpt.y, true);
       return;
     }
 
     if (toolMode === 'popout-add' || toolMode === 'popout-remove') {
       modeRef.current = 'brush';
       lastBrushRef.current = { x: pt.x, y: pt.y };
-      applyBrushImperative(pt.x, pt.y, pt.x, pt.y);
+      applyBrushImperative(pt.x, pt.y, pt.x, pt.y, true);
+      return;
+    }
+
+    if (isFxTool(toolMode)) {
+      const { glow } = onEnsureFxCanvases();
+      const fxPt = canvasToSubjectSpacePoint(pt.x, pt.y, glow.width, glow.height);
+      if (!fxPt) return;
+      modeRef.current = 'brush';
+      lastBrushRef.current = fxPt;
+      applyBrushImperative(fxPt.x, fxPt.y, fxPt.x, fxPt.y, true);
     }
   };
 
@@ -364,35 +643,68 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     if (modeRef.current === 'none') return;
 
     if (modeRef.current === 'pan-view') {
-      setPan({
-        x: panStartRef.current.px + (e.clientX - panStartRef.current.cx),
-        y: panStartRef.current.py + (e.clientY - panStartRef.current.cy),
-      });
+      // Pure DOM transform update -> ZERO React re-renders during pan!
+      const nx = panStartRef.current.px + (e.clientX - panStartRef.current.cx);
+      const ny = panStartRef.current.py + (e.clientY - panStartRef.current.cy);
+      panStartRef.current.curX = nx;
+      panStartRef.current.curY = ny;
+      if (zoomWrapRef.current) {
+        zoomWrapRef.current.style.transform = `translate3d(${nx}px, ${ny}px, 0) scale(${viewZoomRef.current})`;
+      }
       return;
     }
 
-    if (modeRef.current === 'move-img') {
+    if (modeRef.current === 'move-img' && liveOverrideRef.current) {
       const d = imgDragRef.current;
       const dx = (e.clientX - d.cx) / d.rectW;
       const dy = (e.clientY - d.cy) / d.rectH;
-      onChangeTransform({
-        x: Math.max(-1.2, Math.min(1.2, d.tx + dx)),
-        y: Math.max(-1.2, Math.min(1.2, d.ty + dy)),
-      });
+      liveOverrideRef.current.transform.x = Math.max(-1.2, Math.min(1.2, d.tx + dx));
+      liveOverrideRef.current.transform.y = Math.max(-1.2, Math.min(1.2, d.ty + dy));
+      scheduleDraw(true);
+      return;
+    }
+
+    if (modeRef.current === 'drag-text' && liveOverrideRef.current) {
+      const d = textDragRef.current;
+      const dx = (e.clientX - d.cx) / d.rectW;
+      const dy = (e.clientY - d.cy) / d.rectH;
+      const target = liveOverrideRef.current.textLayers.find((l) => l.id === d.id);
+      if (target) {
+        target.x = Math.max(-0.48, Math.min(0.48, d.lx + dx));
+        target.y = Math.max(-0.48, Math.min(0.48, d.ly + dy));
+        scheduleDraw(true);
+      }
+      return;
+    }
+
+    if (modeRef.current === 'drag-badge' && liveOverrideRef.current) {
+      const d = badgeDragRef.current;
+      const dx = (e.clientX - d.cx) / d.rectW;
+      const dy = (e.clientY - d.cy) / d.rectH;
+      liveOverrideRef.current.badge.x = Math.max(-0.48, Math.min(0.48, d.bx + dx));
+      liveOverrideRef.current.badge.y = Math.max(-0.48, Math.min(0.48, d.by + dy));
+      scheduleDraw(true);
       return;
     }
 
     if (modeRef.current === 'brush' && canvasRef.current) {
-      const pt = getCanvasPoint(e);
+      const pt = getCanvasPoint(e, true);
       if (toolMode === 'cutout-erase' || toolMode === 'cutout-restore') {
         const mpt = canvasToMaskPoint(pt.x, pt.y);
         if (!mpt || !lastBrushRef.current) return;
-        applyBrushImperative(lastBrushRef.current.x, lastBrushRef.current.y, mpt.x, mpt.y);
+        applyBrushImperative(lastBrushRef.current.x, lastBrushRef.current.y, mpt.x, mpt.y, false);
         lastBrushRef.current = mpt;
       } else if (toolMode === 'popout-add' || toolMode === 'popout-remove') {
         if (!lastBrushRef.current) return;
-        applyBrushImperative(lastBrushRef.current.x, lastBrushRef.current.y, pt.x, pt.y);
+        applyBrushImperative(lastBrushRef.current.x, lastBrushRef.current.y, pt.x, pt.y, false);
         lastBrushRef.current = { x: pt.x, y: pt.y };
+      } else if (isFxTool(toolMode)) {
+        const glow = assetsRef.current.fxGlowCanvas;
+        if (!glow || !lastBrushRef.current) return;
+        const fxPt = canvasToSubjectSpacePoint(pt.x, pt.y, glow.width, glow.height);
+        if (!fxPt) return;
+        applyBrushImperative(lastBrushRef.current.x, lastBrushRef.current.y, fxPt.x, fxPt.y, false);
+        lastBrushRef.current = fxPt;
       }
     }
   };
@@ -400,36 +712,107 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const handlePointerUp = () => {
     const prev = modeRef.current;
     modeRef.current = 'none';
-    if (prev === 'move-img') {
+    cachedRectsRef.current = { canvas: null, stage: null };
+
+    if (prev === 'pan-view') {
+      setPan({ x: panStartRef.current.curX, y: panStartRef.current.curY });
+      return;
+    }
+
+    if (prev === 'move-img' && liveOverrideRef.current) {
+      const { x, y } = liveOverrideRef.current.transform;
+      drawNow(false);
+      liveOverrideRef.current = null;
+      onChangeTransform({ x: Number(x.toFixed(4)), y: Number(y.toFixed(4)) });
+      onCommitHistory();
+    } else if (prev === 'drag-text' && liveOverrideRef.current) {
+      const target = liveOverrideRef.current.textLayers.find(
+        (l) => l.id === textDragRef.current.id
+      );
+      drawNow(false);
+      liveOverrideRef.current = null;
+      if (target) {
+        onUpdateText(target.id, {
+          x: Number(target.x.toFixed(3)),
+          y: Number(target.y.toFixed(3)),
+        });
+        onCommitHistory();
+      }
+    } else if (prev === 'drag-badge' && liveOverrideRef.current) {
+      const { x, y } = liveOverrideRef.current.badge;
+      drawNow(false);
+      liveOverrideRef.current = null;
+      onChangeBadge({ x: Number(x.toFixed(3)), y: Number(y.toFixed(3)) });
       onCommitHistory();
     } else if (prev === 'brush') {
       lastBrushRef.current = null;
-      // Snap back to crisp full-quality frame and commit once to React history!
       drawNow(false);
-      onBrushStrokeEnd(brushedCutoutRef.current);
+      onBrushStrokeEnd(brushKindRef.current);
     }
   };
 
-  const isBrushOrWand = toolMode !== 'move';
+  const onChangeTransformRef = useRef(onChangeTransform);
+  onChangeTransformRef.current = onChangeTransform;
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    if (isBrushOrWand || e.ctrlKey || e.metaKey) {
-      setViewZoom((z) => {
-        const next = Math.max(0.5, Math.min(5.0, Number((z * factor).toFixed(2))));
-        if (next <= 1.01) setPan({ x: 0, y: 0 });
-        return next;
-      });
-      return;
-    }
-    if (!assets.subjectImg) return;
-    const nextScale = Math.max(
-      0.2,
-      Math.min(4.0, config.transform.scale * (e.deltaY < 0 ? 1.06 : 0.94))
-    );
-    onChangeTransform({ scale: Number(nextScale.toFixed(3)) });
-  };
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      if (toolModeRef.current !== 'move' || e.ctrlKey || e.metaKey) {
+        // Zero-React-render imperative viewport zoom -> silky 120fps CSS GPU transform!
+        const next = Math.max(0.5, Math.min(5.0, Number((viewZoomRef.current * factor).toFixed(2))));
+        viewZoomRef.current = next;
+        if (next <= 1.01) {
+          panRef.current = { x: 0, y: 0 };
+        }
+        if (zoomWrapRef.current) {
+          zoomWrapRef.current.style.transform = `translate3d(${panRef.current.x}px, ${panRef.current.y}px, 0) scale(${next})`;
+        }
+        if (zoomLabelRef.current) {
+          zoomLabelRef.current.textContent = `${Math.round(next * 100)}%`;
+        }
+        cachedRectsRef.current = { canvas: null, stage: null };
+        if (viewZoomCommitTimerRef.current) window.clearTimeout(viewZoomCommitTimerRef.current);
+        viewZoomCommitTimerRef.current = window.setTimeout(() => {
+          viewZoomCommitTimerRef.current = null;
+          const z = viewZoomRef.current;
+          setViewZoom(z);
+          if (z <= 1.01) setPan({ x: 0, y: 0 });
+        }, 90);
+        return;
+      }
+      if (!assetsRef.current.subjectImg) return;
+
+      // Zero-lag imperative wheel scale -> debounced React commit!
+      const baseCfg = liveOverrideRef.current ?? {
+        ...configRef.current,
+        transform: { ...configRef.current.transform },
+      };
+      const nextScale = Math.max(
+        0.2,
+        Math.min(4.0, baseCfg.transform.scale * (e.deltaY < 0 ? 1.06 : 0.94))
+      );
+      baseCfg.transform.scale = Number(nextScale.toFixed(3));
+      liveOverrideRef.current = baseCfg;
+      scheduleDraw(true);
+
+      if (wheelCommitTimerRef.current) window.clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = window.setTimeout(() => {
+        wheelCommitTimerRef.current = null;
+        const finalScale = liveOverrideRef.current?.transform.scale;
+        drawNow(false);
+        liveOverrideRef.current = null;
+        if (typeof finalScale === 'number') {
+          onChangeTransformRef.current({ scale: finalScale });
+        }
+      }, 110);
+    };
+
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, [drawNow, scheduleDraw]);
 
   const backdropClass =
     backdrop === 'checker'
@@ -451,6 +834,24 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       ? t.stage.banners.popAdd
       : toolMode === 'popout-remove'
       ? t.stage.banners.popRemove
+      : toolMode === 'fx-glow'
+      ? t.stage.banners.fxGlow
+      : toolMode === 'fx-sparkle'
+      ? t.stage.banners.fxSparkle
+      : toolMode === 'fx-dodge'
+      ? t.stage.banners.fxDodge
+      : toolMode === 'fx-burn'
+      ? t.stage.banners.fxBurn
+      : toolMode === 'fx-tint'
+      ? t.stage.banners.fxTint
+      : toolMode === 'fx-saturate'
+      ? t.stage.banners.fxSaturate
+      : toolMode === 'fx-smoke'
+      ? t.stage.banners.fxSmoke
+      : toolMode === 'fx-ember'
+      ? t.stage.banners.fxEmber
+      : toolMode === 'fx-erase'
+      ? t.stage.banners.fxErase
       : null;
 
   const aspectRatio = config.canvas.width / config.canvas.height;
@@ -467,6 +868,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           minHeight: 260,
         };
 
+  const showInlineBrushSize = isAnyBrushTool(toolMode);
+  const inlineBrushVal = isFxTool(toolMode) ? fxBrush.size : brushSize;
+  const inlineBrushMax = isFxTool(toolMode) ? 64 : 90;
+
   return (
     <div
       ref={stageRef}
@@ -474,10 +879,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerLeave={() => {
-        if (cursorElRef.current) cursorElRef.current.style.opacity = '0';
+        hideCursor();
         handlePointerUp();
       }}
-      onWheel={handleWheel}
       onDragOver={(e) => {
         e.preventDefault();
         setIsDragOver(true);
@@ -499,17 +903,22 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           : 'cursor-none'
       }`}
     >
-      {/* Active Tool Banner */}
+      {/* Active Tool Pill (placed cleanly above bottom toolbar -> never collides with top controls at any width!) */}
       {bannerText && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute top-3 z-20 flex items-center gap-2.5 px-3 py-1 rounded-full bg-[#18181f]/95 border border-[#32323f] text-[11px] text-[#e0e0e8] shadow-xl backdrop-blur cursor-default"
+          onPointerEnter={hideCursor}
+          onPointerMove={(e) => {
+            e.stopPropagation();
+            hideCursor();
+          }}
+          className="absolute bottom-14 z-20 flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#18181f]/95 border border-[#32323f] text-[11px] text-[#e0e0e8] shadow-xl backdrop-blur cursor-default"
         >
           <span>{bannerText}</span>
           <button
             type="button"
             onClick={() => onSetToolMode('move')}
-            className="px-2 py-0.5 rounded-full bg-[#2a2a36] hover:bg-[#383848] text-white text-[10px] font-medium cursor-pointer"
+            className="shrink-0 px-2 py-0.5 rounded-full bg-[#2a2a36] hover:bg-[#383848] text-white text-[10px] font-medium cursor-pointer"
           >
             {t.stage.doneTool}
           </button>
@@ -519,6 +928,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       {/* Top-right Backdrop Switcher */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
+        onPointerEnter={hideCursor}
+        onPointerMove={(e) => {
+          e.stopPropagation();
+          hideCursor();
+        }}
         className="absolute top-3 right-3 z-20 flex items-center gap-2 cursor-default"
       >
         <span className="font-mono text-[10px] text-[#848494] bg-[#16161b]/90 px-2 py-1 rounded border border-[#282832]">
@@ -542,8 +956,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       {/* Zoomable Stage */}
       <div
+        ref={zoomWrapRef}
         style={{
-          transform: `translate(${pan.x}px, ${pan.y}px) scale(${viewZoom})`,
+          transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${viewZoom})`,
           transformOrigin: 'center center',
         }}
         className="relative flex items-center justify-center will-change-transform"
@@ -587,9 +1002,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         className="pointer-events-none absolute z-30 rounded-full border-2 shadow-[0_0_0_1px_rgba(0,0,0,0.9)] will-change-transform"
       />
 
-      {/* Bottom Floating Stage Bar */}
+      {/* Bottom Floating Stage Bar (with inline brush-size slider & clean cursor auto-hide!) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
+        onPointerEnter={hideCursor}
+        onPointerMove={(e) => {
+          e.stopPropagation();
+          hideCursor();
+        }}
         className="absolute bottom-3 z-20 flex items-center gap-1 bg-[#16161b]/95 border border-[#2c2c36] px-2 py-1 rounded-full shadow-xl backdrop-blur cursor-default"
       >
         <button
@@ -632,6 +1052,52 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         >
           <Paintbrush className="w-3.5 h-3.5" />
         </button>
+        <button
+          type="button"
+          title={t.adjust.fxBrushTitle}
+          onClick={() => onSetToolMode(isFxTool(toolMode) ? 'move' : fxBrush.mode)}
+          className={`p-1.5 rounded-full cursor-pointer ${
+            isFxTool(toolMode) ? 'bg-[#38bdf8] text-[#08131d]' : 'text-[#9e9eae] hover:text-white'
+          }`}
+        >
+          <WandSparkles className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Inline Brush Size Control right on the toolbar! */}
+        {showInlineBrushSize && (
+          <>
+            <div className="w-px h-4 bg-[#2c2c36] mx-1" />
+            <div
+              className="flex items-center gap-1.5 px-1"
+              title={t.cutout.brushSize}
+            >
+              <span
+                className="inline-block rounded-full border border-[#d4d4dc]/80 shrink-0"
+                style={{
+                  width: `${Math.max(6, Math.min(13, 5 + inlineBrushVal * 0.1))}px`,
+                  height: `${Math.max(6, Math.min(13, 5 + inlineBrushVal * 0.1))}px`,
+                }}
+              />
+              <input
+                type="range"
+                aria-label={t.cutout.brushSize}
+                className="studio-slider w-20 block"
+                min={3}
+                max={inlineBrushMax}
+                step={1}
+                value={inlineBrushVal}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (isFxTool(toolMode)) onChangeFxBrush({ size: v });
+                  else onSetBrushSize(v);
+                }}
+              />
+              <span className="font-mono text-[10px] text-[#c8c8d4] min-w-[26px] text-right">
+                {inlineBrushVal}px
+              </span>
+            </div>
+          </>
+        )}
 
         <div className="w-px h-4 bg-[#2c2c36] mx-1" />
 
@@ -650,6 +1116,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           <ZoomOut className="w-3.5 h-3.5" />
         </button>
         <button
+          ref={zoomLabelRef}
           type="button"
           title={t.stage.fitView}
           onClick={() => {
@@ -670,12 +1137,30 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         </button>
 
         {viewZoom > 1.05 && (
-          <span className="hidden md:flex items-center gap-1 text-[10px] text-[#848494] px-1.5 border-l border-[#2c2c36]">
+          <span className="hidden lg:flex items-center gap-1 text-[10px] text-[#848494] px-1.5 border-l border-[#2c2c36]">
             <Hand className="w-3 h-3" /> {t.stage.spaceHint}
           </span>
         )}
 
         <div className="w-px h-4 bg-[#2c2c36] mx-1" />
+
+        {assets.subjectImg && (
+          <button
+            type="button"
+            title={t.stage.compareOriginal}
+            onPointerDown={() => setComparingOriginal(true)}
+            onPointerUp={() => setComparingOriginal(false)}
+            onPointerLeave={() => setComparingOriginal(false)}
+            onPointerCancel={() => setComparingOriginal(false)}
+            className={`p-1.5 rounded-full cursor-pointer transition-colors ${
+              comparingOriginal
+                ? 'bg-[#d99b38] text-[#111115]'
+                : 'text-[#9e9eae] hover:text-white'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+          </button>
+        )}
 
         <button
           type="button"
